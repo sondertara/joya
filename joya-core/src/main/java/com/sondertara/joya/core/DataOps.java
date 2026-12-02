@@ -25,6 +25,14 @@ import java.util.function.UnaryOperator;
  * }
  * joya.tx(tx -> transfer(tx, 1, 2, 10));   // 原子
  * }</pre>
+ *
+ * <p>使用须知（完整速查见类路径资源 {@code META-INF/joya/llms.txt}）：
+ * <ul>
+ *   <li>条件构建器 {@code WhereCriterion} 默认严格非空，动态跳过空值请显式使用 {@code *IfPresent} / {@code *IfNotBlank} / {@code *IfNotEmpty}；</li>
+ *   <li>分页统一为 <b>0-based</b>（{@code PageRequest.of(0, 10)} 为首页）；</li>
+ *   <li>流式 {@code of(Entity.class).update()/delete()} 默认禁止全表操作，全表变更须显式调用 {@code allowAll()}；</li>
+ *   <li>事务句柄 {@code Tx} 禁止跨线程传递，多线程并发请共享 {@link JoyaClient}。</li>
+ * </ul>
  */
 public interface DataOps {
 

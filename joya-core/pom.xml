@@ -17,6 +17,23 @@
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- 单一事实源：将仓库根目录 llms.txt 以命名空间路径同步打入主 JAR 与 sources.jar，避免 Fat-JAR/Shade 同名冲突 -->
+            <resource>
+                <directory>${project.basedir}/..</directory>
+                <includes>
+                    <include>llms.txt</include>
+                </includes>
+                <targetPath>META-INF/joya</targetPath>
+            </resource>
+        </resources>
+    </build>
+
     <dependencies>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

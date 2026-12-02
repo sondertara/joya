@@ -1,0 +1,210 @@
+# Joya
+
+> Lightweight ORM, type-safe fluent SQL DSL, and explicit value-based transaction engine for modern Java (JDK 17+ / Spring Boot 3). Zero `ThreadLocal` transaction context; no Hibernate or Spring Data JPA required.
+
+- Maven Central (Spring Boot 3): `com.sondertara.joya:joya-spring-boot-starter:1.2.0` (includes `spring-boot-starter-jdbc` and `jakarta.persistence-api`)
+- Maven Central (Pure Java): `com.sondertara.joya:joya-core:1.2.0`
+- Package root: `com.sondertara.joya.core`
+- Bundled in JARs at: `META-INF/joya/llms.txt` (both main JAR and `-sources.jar`)
+
+## Core Architecture & Entry Points
+
+Every operation goes through `DataOps`, implemented by both `JoyaClient` (auto-commit, 1 client = 1 `DataSource`, thread-safe) and `Tx` (explicit transaction value, 1 `Tx` = 1 `Connection`):
+
+- `db.from(Entity.class)` / `db.from(offlineQuery)` -> Type-safe fluent query DSL (`Query<T>`)
+- `db.of(Entity.class)` -> Entity CRUD, optimistic locking (`@Version`), fluent column-level `insert()` / `update()` / `delete()`, primary-key reads (`EntityOps<T>`)
+- `db.sql(sql, args...)` -> Parameterized native SQL with positional `?` or named `:param` bindings (`SqlOps`)
+- `db.mapper(UserMapper.class)` -> Zero-scan cached proxy for `JoyaMapper<T>` interfaces
+- `joya.tx(tx -> ...)` / `joya.txCall(tx -> ...)` / `joya.tx()...run/call` -> Explicit value-based transactions (`Tx`)
+
+Write repository/service methods against `DataOps` so callers can pass either `JoyaClient` or `Tx` seamlessly.
+
+## Critical Anti-Hallucination Rules (Read First)
+
+Do NOT apply MyBatis-Plus, Hibernate, or Spring Data JPA assumptions to Joya:
+
+1. **Strict non-null predicates by default**: `WhereCriterion` methods (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `between`, `contains`, `in`, `notIn`) throw `IllegalArgumentException` on `null` or empty collections. For optional dynamic filters, explicitly use `eqIfPresent`, `neIfPresent`, `ltIfPresent`, `lteIfPresent`, `gtIfPresent`, `gteIfPresent`, `containsIfNotBlank`, `inIfNotEmpty`, `notInIfNotEmpty`, or `isNull` / `isNotNull`.
+2. **0-based pagination**: `PageRequest.of(0, 10)` is the FIRST page (never 1-based). Use `PageResult#items()`, `total()`, `page()`, `size()`, `map(...)`.
+3. **Explicit `Tx` value, never `ThreadLocal`**: Inside `joya.tx(tx -> ...)`, ALWAYS call methods on `tx`, NOT the outer `joya` (calling `joya` executes outside the explicit JDBC transaction). NEVER pass a `Tx` instance across threads (e.g. `ForkJoinPool` / `CompletableFuture`); `Tx` enforces an owner-thread guard and fails fast. Share `JoyaClient` across threads instead.
+4. **No accidental full-table UPDATE / DELETE**: `db.of(Entity.class).update()` and `.delete()` require a non-empty `where(...)`. Full-table mutations require explicit `.allowAll()`.
+5. **Standard JPA annotations only**: Use `jakarta.persistence.*` or `javax.persistence.*` (`@Entity`, `@Table`, `@Id`, `@Column`, `@Transient`, `@Convert(converter = ...)`, `@Version`). There is NO `@TableName`, `@TableField`, `@FieldAlias`, or `TypedConverter`.
+6. **`@Version` optimistic locking**: Supports `short`/`Short`/`int`/`Integer`/`long`/`Long`. `insert` auto-initializes `null` to `0`; `update`/`patch`/`updateAll`/`patchAll`/`delete(entity)`/`deleteAll(entities)` enforce `WHERE pk = ? AND version = ?` and throw `OptimisticLockException` on conflict. `deleteById`/`deleteByIds` remain forced primary-key deletes.
+7. **`SqlOps#value(Class)` returns `Optional<T>`**: Unwrap with `.orElse(...)` or `.orElseThrow()`. Do not mix positional `?` args with named `.bind("name", val)` on the same `SqlOps`.
+8. **Static expression helpers**: Import `static com.sondertara.joya.core.query.dsl.Exprs.*;` for `col`, `max`, `min`, `sum`, `avg`, `count`, `countDistinct`, `raw`.
+
+## Minimal Idiomatic Examples
+
+### 1. Client Creation & Derived Settings (Pure Java)
+
+```java
+JoyaClient joya = JoyaClient.create(dataSource);
+
+DataOps shortTimeoutOps = joya.withSettings(s -> s.toBuilder()
+    .queryTimeoutSeconds(3)
+    .batchSize(500)
+    .build());
+```
+
+### 2. Three-Stage Type-Safe Query DSL (`from -> filter -> [select] -> terminal`)
+
+```java
+import static com.sondertara.joya.core.query.dsl.Exprs.*;
+
+// Full entity with optional dynamic filter
+List<User> users = joya.from(User.class)
+    .where(w -> w.eq(User::getStatus, 1)
+        .containsIfNotBlank(User::getName, keyword)
+        .inIfNotEmpty(User::getDeptId, deptIds))
+    .orderByDesc(User::getId)
+    .list();
+
+// Single column
+List<String> names = joya.from(User.class)
+    .where(w -> w.eq(User::getStatus, 1))
+    .select(User::getName)
+    .list();
+
+// Join + positional Record projection + 0-based pagination (compile-time arity/type checked + RecordOrderVerifier)
+public record OrderUserVO(Long orderId, BigDecimal amount, String userName) {}
+
+PageResult<OrderUserVO> page = joya.from(Order.class)
+    .leftJoin(Order::getUserId, User::getId)
+    .where(w -> w.gteIfPresent(Order::getAmount, minAmount))
+    .orderByDesc(Order::getId)
+    .select(Order::getId, Order::getAmount, User::getName)
+    .page(OrderUserVO::new, PageRequest.of(0, 10));
+
+// Group by & aggregates
+public record DeptStat(String deptName, Integer maxAge, Long total) {}
+
+List<DeptStat> stats = joya.from(User.class)
+    .join(User::getDeptId, Dept::getId)
+    .groupBy(Dept::getName)
+    .having(h -> h.gt(count(), 5L))
+    .orderByDesc(max(User::getAge))
+    .select(Dept::getName, max(User::getAge), count())
+    .list(DeptStat::new);
+
+// Self-join / multi-alias join + column comparison + type-safe alias
+List<OrderVO> vos = joya.from(Order.class)
+    .leftJoin(Order::getBuyerId, User::getId, "buyer")
+    .leftJoin(Order::getSellerId, User::getId, "seller")
+    .where(w -> w.gt(col("buyer", User::getLevel), col("seller", User::getLevel)))
+    .select(
+        Order::getId,
+        col("buyer", User::getName).as(OrderVO::getBuyerName),
+        col("seller", User::getName).as(OrderVO::getSellerName))
+    .list(OrderVO.class);
+
+// Auto-projected DTO without select(...)
+List<UserBrief> briefs = joya.from(User.class).where(w -> w.eq(User::getStatus, 1)).list(UserBrief.class);
+
+// Aggregates & existence
+long count = joya.from(User.class).where(w -> w.eq(User::getStatus, 1)).count();
+boolean exists = joya.from(User.class).where(w -> w.eq(User::getEmail, email)).exists();
+Optional<Integer> maxAge = joya.from(User.class).max(User::getAge);
+```
+
+### 3. Entity CRUD & Guarded Fluent Updates / Deletes (`of`)
+
+```java
+MutationResult inserted = joya.of(User.class).insert(user);
+Long id = inserted.generatedKey(Long.class);
+
+joya.of(User.class).patch(partialUser);         // updates non-null fields only
+joya.of(User.class).saveAll(users);             // native batch UPSERT when dialect supports it (auto fallback for @Version)
+Optional<User> found = joya.of(User.class).findById(id);
+
+long affected = joya.of(User.class).update()
+    .set(User::getStatus, 0)
+    .incr(User::getLoginCount, 1)
+    .where(w -> w.eq(User::getId, id))
+    .execute()
+    .affectedRows();
+
+joya.of(User.class).delete()
+    .where(w -> w.eq(User::getStatus, -1))
+    .execute();
+```
+
+### 4. Explicit Value-Based Transactions (`Tx`)
+
+```java
+Long orderId = joya.txCall(tx -> {
+    Long id = tx.of(Order.class).insert(order).generatedKey(Long.class);
+    try {
+        tx.savepoint(sp -> sp.of(Coupon.class).insert(coupon));
+    } catch (RuntimeException ignored) {
+        // rolled back to savepoint only; outer tx remains healthy
+    }
+    tx.afterCommit(() -> eventBus.publishOrderCreated(id));
+    return id;
+});
+
+// Configurable starter: isolation, readOnly, timeoutSeconds, requiresNew, retryOnDeadlock
+joya.tx().readOnly().timeoutSeconds(10).retryOnDeadlock(3).run(tx -> {
+    tx.from(Order.class).where(w -> w.eq(Order::getId, orderId)).one();
+});
+```
+
+### 5. Parameterized Native SQL (`sql`)
+
+```java
+// Positional ?
+List<OrderUserVO> rows = joya.sql(
+        "SELECT o.id AS order_id, o.amount, u.name AS user_name FROM t_order o JOIN t_user u ON o.user_id = u.id WHERE o.status = ?",
+        1)
+    .list(OrderUserVO.class);
+
+// Named :param (non-empty Collection auto-expands to ?, ?, ...)
+List<User> matched = joya.sql("SELECT * FROM t_user WHERE status = :status AND id IN (:ids)")
+    .bind("status", 1)
+    .bind("ids", List.of(101L, 102L))
+    .list(User.class);
+
+Optional<String> email = joya.sql("SELECT email FROM t_user WHERE id = :id")
+    .bind("id", 101L)
+    .value(String.class);
+```
+
+### 6. Zero-Scan `JoyaMapper` & Spring Boot 3 Multi-DataSource
+
+```java
+public interface UserMapper extends JoyaMapper<User> {
+    default Optional<User> findByEmail(String email) {
+        return findByField(User::getEmail, email);
+    }
+}
+
+// Instant proxy without scanning (works on both JoyaClient and Tx)
+Optional<User> u = joya.mapper(UserMapper.class).findByEmail("a@b.com");
+```
+
+Spring Boot 3 (`application.yml`):
+
+```yaml
+joya:
+  sql-log: true
+  slow-sql-threshold-ms: 500
+  primary:
+    use-spring: true            # default: reuse spring.datasource & participate in @Transactional
+  datasources:
+    - name: order
+      url: jdbc:mysql://localhost:3306/order_db
+      username: root
+      password: secret
+      expose-transaction-manager: true   # exposes @Qualifier("order") orderTransactionManager
+  observation:
+    enabled: true               # bridges Micrometer ObservationRegistry when present
+```
+
+Inject `@Primary JoyaClient`, `@Qualifier("order") JoyaClient`, or `JoyaClientRegistry`. Optionally enable `@JoyaMapperScan(...)` and use `@JoyaTest` for lightweight data-layer test slices.
+
+## Documentation Links
+
+- [README (English)](https://github.com/sondertara/joya/blob/main/README.md)
+- [README (简体中文)](https://github.com/sondertara/joya/blob/main/README.zh-CN.md)
+- [Quick Start](https://github.com/sondertara/joya/blob/main/docs/quick_start.md)
+- [Extension Points](https://github.com/sondertara/joya/blob/main/docs/architecture/extension-points.md)
+- [Transaction Design](https://github.com/sondertara/joya/blob/main/docs/architecture/transaction/README.md)
+- [Changelog](https://github.com/sondertara/joya/blob/main/CHANGELOG.md)

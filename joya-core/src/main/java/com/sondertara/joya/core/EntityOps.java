@@ -16,7 +16,15 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * 类型化实体域门面 —— 由 {@link DataOps#of(Class)} 创建。
+ * 类型化实体域门面 —— 由 {@link DataOps#of(Class)} 创建，提供实体级写、列级流式变更与按主键快捷读：
+ * <ul>
+ *   <li>命令式实体写：{@code insert}/{@code insertIgnoreNull}/{@code insertAll}、{@code update}/{@code patch}/{@code updateAll}/{@code patchAll}、
+ *       {@code save}/{@code saveAll}（Upsert）、{@code delete}/{@code deleteById}/{@code deleteByIds}/{@code deleteAll}；</li>
+ *   <li>列级构建器：{@link #insert()}、{@link #update()}、{@link #delete()}（{@code update()}/{@code delete()} 默认强制非空 {@code WHERE}，
+ *       全表操作须显式调用 {@code allowAll()}）；</li>
+ *   <li>标准 JPA {@code @Version} 乐观锁：插入自动初始化 {@code null} 为 {@code 0}，更新与实体删除自动追加 {@code AND version = ?}
+ *       校验并在冲突时抛出 {@link com.sondertara.joya.exceptions.OptimisticLockException}；{@code deleteById}/{@code deleteByIds} 保持按主键强制删除语义。</li>
+ * </ul>
  *
  * @param <T> 实体类型
  */

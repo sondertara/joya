@@ -714,4 +714,22 @@ class ArchitectureGuardTest {
         }
         return out.toString();
     }
+
+    @Test
+    void llmsTxtIsBundledUnderNamespacedMetaInfAndMatchesRepoRoot() throws IOException {
+        Path repoRootLlms = Path.of("llms.txt");
+        if (!Files.isRegularFile(repoRootLlms)) {
+            repoRootLlms = Path.of("../llms.txt");
+        }
+        assertTrue(Files.isRegularFile(repoRootLlms), "Repository root llms.txt must exist");
+        String expected = Files.readString(repoRootLlms, java.nio.charset.StandardCharsets.UTF_8);
+        try (java.io.InputStream in = JoyaClient.class.getClassLoader().getResourceAsStream("META-INF/joya/llms.txt")) {
+            assertTrue(in != null, "META-INF/joya/llms.txt must be bundled on joya-core classpath");
+            String bundled = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(expected, bundled, "Bundled META-INF/joya/llms.txt must stay identical to repo root llms.txt");
+            assertTrue(bundled.contains("DataOps"), "llms.txt must document DataOps entry point");
+            assertTrue(bundled.contains("eqIfPresent"), "llms.txt must document strict non-null WhereCriterion rule");
+            assertTrue(bundled.contains("PageRequest.of(0, 10)"), "llms.txt must document 0-based pagination");
+        }
+    }
 }

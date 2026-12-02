@@ -20,6 +20,12 @@ import java.util.function.Consumer;
  *
  * <p>{@code Tx} 实现 {@link DataOps}：{@code tx.from(User.class)} / {@code tx.of(User.class)} / {@code tx.sql(...)} 与
  * {@code joya.from(...)} / {@code joya.of(...)} / {@code joya.sql(...)} 写法完全一致，只是 SQL 落在本事务的连接上。
+ *
+ * <p>重要约束：
+ * <ul>
+ *   <li>在 {@code joya.tx(tx -> ...)} 回调内必须调用 {@code tx} 而非外层 {@code joya}，否则语句将绕过当前显式事务；</li>
+ *   <li>{@code Tx} 绑定创建它的所有者线程（不变量 I9），严禁跨线程传入 {@code ForkJoinPool} / 异步线程池并发使用。</li>
+ * </ul>
  */
 public interface Tx extends DataOps, AutoCloseable {
 

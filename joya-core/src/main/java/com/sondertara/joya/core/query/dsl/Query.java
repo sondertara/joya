@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  *   <li>构建期仅收集持有 {@link ColumnMetaProvider} 的惰性结构，子句顺序完全正交（{@code where} 可写在 {@code join} 之前）。</li>
  *   <li>未写 {@code select}：终结方法直接返回主表实体 {@code T}，或按目标类 {@code Class<V>} 字段名自动推列。</li>
  *   <li>写了 {@code select}：返回 {@link Select1}..{@link Select8} / {@link SelectN}，支持单列直接取值、
- *       {@code list(X.class)} 按名字装回实体/JavaBean、{@code list(X::new)} 按位置构造 Record/VO。</li>
+ *       {@code list(X.class)} 按名字装回实体/JavaBean、{@code list(X::new)} 按位置构造 Record/VO（内置 {@code RecordOrderVerifier} 防同类型列顺序颠倒）。</li>
+ *   <li>分页参数统一为 <b>0-based</b>（{@code PageRequest.of(0, 10)} 为首页）；聚合与列别名工厂见 {@link Exprs}。</li>
  * </ul>
  *
  * @param <T> 主表实体类型

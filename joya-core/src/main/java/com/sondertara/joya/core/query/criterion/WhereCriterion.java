@@ -25,8 +25,12 @@ import java.util.function.UnaryOperator;
 /**
  * WHERE / HAVING 条件构建器。
  *
- * <p>核心设计：
+ * <p>核心设计与空值契约：
  * <ul>
+ *   <li><b>默认严格非空</b>：{@code eq}/{@code ne}/{@code lt}/{@code lte}/{@code gt}/{@code gte}/{@code between}/{@code contains}/{@code in}/{@code notIn}
+ *       传入 {@code null} 或空集合会立即抛出 {@link IllegalArgumentException}（绝不静默跳过导致条件丢失）；
+ *       动态可选条件请显式调用 {@code *IfPresent}、{@code containsIfNotBlank}、{@code inIfNotEmpty}、{@code notInIfNotEmpty}，
+ *       空值判断请使用 {@code isNull}/{@code isNotNull}；</li>
  *   <li>在 API 调用期仅将条件封装为持有 {@link ColumnMetaProvider} 的惰性 {@link SqlPredicate}，
  *       不触发 {@code t0 / t1} 表别名分配与字符串拼接；</li>
  *   <li>同一 {@link WhereCriterion} 实例既可在多表 {@code Query} 中渲染为带别名的条件（{@code t0.col = ?}），
