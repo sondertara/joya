@@ -35,7 +35,7 @@ public class JoyaProperties {
      * 默认覆盖 password / passwd / secret / token / credential 等常见敏感列，避免开日志即泄露凭据。
      */
     private List<String> sqlLogRedactPatterns = new ArrayList<>(
-            List.of("(?i).*(password|passwd|secret|token|credential).*"));
+            List.of("(?i).*(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key).*"));
 
     /** 慢 SQL 警告阈值（毫秒）；大于 0 时即便未开启全量 {@code sql-log}，耗时达到或超过该值的语句也会以 WARN 级别输出（{@code <= 0} 表示不启用）。 */
     private long slowSqlThresholdMs = 0L;
@@ -317,6 +317,13 @@ public class JoyaProperties {
          */
         private Boolean exposeTransactionManager;
 
+        /**
+         * 是否将该自建托管数据源纳入 Actuator {@code joyaHealthContributor} 健康检查（仅对 Joya 自建数据源生效，
+         * 默认 {@code true}）。非核心归档/报表旁路库可设为 {@code false}，避免其抖动拉低全局 {@code /actuator/health}
+         * 状态；该开关不影响 Micrometer 连接池指标（{@code hikaricp.*}）采集。
+         */
+        private boolean healthCheck = true;
+
         public String getName() {
             return name;
         }
@@ -469,6 +476,14 @@ public class JoyaProperties {
         public void setExposeTransactionManager(Boolean exposeTransactionManager) {
             this.exposeTransactionManager = exposeTransactionManager;
         }
+
+        public boolean isHealthCheck() {
+            return healthCheck;
+        }
+
+        public void setHealthCheck(boolean healthCheck) {
+            this.healthCheck = healthCheck;
+        }
     }
 
     /**
@@ -480,6 +495,13 @@ public class JoyaProperties {
         /** 是否直接复用 Spring 容器原生的主 {@link DataSource}（默认 true；设为 false 时使用当前节点下的 url/username/password 初始化独立数据源）。 */
         private boolean useSpring = true;
 
+        /**
+         * {@code use-spring=true} 且容器存在未匹配主 {@link DataSource} 的关系型 Spring 事务管理器时，
+         * 是否默认阻断启动以防止 {@code @Transactional} 静默脱离连接共享（默认 {@code true}；
+         * 显式设为 {@code false} 时仅打 {@code WARN} 并退化为纯 JDBC 事务引擎）。
+         */
+        private boolean strictTransactionBinding = true;
+
         public PrimaryDataSourceProperties() {
             setName(JoyaClientRegistry.PRIMARY);
         }
@@ -490,6 +512,14 @@ public class JoyaProperties {
 
         public void setUseSpring(boolean useSpring) {
             this.useSpring = useSpring;
+        }
+
+        public boolean isStrictTransactionBinding() {
+            return strictTransactionBinding;
+        }
+
+        public void setStrictTransactionBinding(boolean strictTransactionBinding) {
+            this.strictTransactionBinding = strictTransactionBinding;
         }
     }
 }

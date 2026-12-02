@@ -8,7 +8,7 @@ Maven Project（Spring Boot 3）
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-spring-boot-starter</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
 </dependency>
 <!-- Starter 已内置 spring-boot-starter-jdbc（HikariCP + JDBC + 事务）与 jakarta.persistence-api，
      仅需额外引入对应数据库驱动即可开箱即用 -->
@@ -20,7 +20,7 @@ Maven Project（纯 Java）
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-core</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
 </dependency>
 ```
 
@@ -69,11 +69,12 @@ spring:
 joya:
   sql-log: true
   sql-log-print-args: false     # 默认只打印参数个数；开启后打印参数值
-  sql-log-redact-patterns:      # 按参数逻辑名脱敏，命中替换为 ***（默认已覆盖 password/secret/token 等）
-    - "(?i).*(password|passwd|secret|token|credential).*"
+  sql-log-redact-patterns:      # 按参数逻辑名脱敏（原生位置参数 ? 语句命中敏感标识符时整句位置参数兜底脱敏），命中替换为 ***
+    - "(?i).*(password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key).*"
   slow-sql-threshold-ms: 500    # 慢 SQL 阈值（毫秒）：超阈值语句以 WARN 级别输出
   primary:
     use-spring: true            # 默认 true：复用 spring.datasource；设为 false 时在当前节点下配置独立 url/username/password
+    strict-transaction-binding: true  # 默认 true：存在关系型 Spring TM 但与主 DataSource 失配时阻断启动；设为 false 才允许退化纯 JDBC 事务
     batch-size: 2048
   datasources:
     - name: order               # 自建旁路连接池（自动绑定 joya-order 连接池名与 Micrometer 指标）
@@ -81,6 +82,7 @@ joya:
       username: root
       password: secret
       expose-transaction-manager: true  # 可选：暴露 orderTransactionManager 以支持 @Transactional("orderTransactionManager")
+      health-check: true        # 默认 true：是否纳入 Actuator joyaHealthContributor；非核心归档库可设为 false
       batch-size: 512
     - name: archive             # 复用容器中已有的 DataSource / PlatformTransactionManager Bean
       data-source-bean: archiveDataSource

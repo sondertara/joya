@@ -1,7 +1,6 @@
 package com.sondertara.joya.spring.autoconfigure;
 
 import com.sondertara.joya.spring.autoconfigure.JoyaProperties.JoyaDataSourceProperties;
-import com.sondertara.joya.spring.autoconfigure.JoyaProperties.PrimaryDataSourceProperties;
 import com.sondertara.joya.utils.Strings;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
@@ -14,15 +13,14 @@ import org.springframework.boot.context.properties.source.ConfigurationPropertyN
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.boot.jdbc.DatabaseDriver;
-import org.springframework.core.env.Environment;
 
 import javax.sql.DataSource;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 自建 / Spring 复用数据源的解析与校验（{@link JoyaAutoConfiguration} 的构造细节）。
+ * 自建 / Spring 复用数据源的物理构造与查找（{@link JoyaAutoConfiguration} 的构造细节；
+ * 语义归类与冲突校验统一收口在 {@link DataSourceSpecResolver}）。
  */
 final class JoyaDataSourceFactory {
 
@@ -161,96 +159,5 @@ final class JoyaDataSourceFactory {
             }
         }
         return false;
-    }
-
-    /**
-     * 明确拒绝 Joya 未实现的 JNDI / XA 配置与空 URL，避免静默忽略或底层 NPE。
-     */
-    static void validateSelfManaged(String propertyPath,
-                                    JoyaDataSourceProperties props,
-                                    @Nullable Environment environment) {
-        List<String> unsupportedProperties = collectUnsupportedJndiOrXa(propertyPath, environment);
-        if (!unsupportedProperties.isEmpty()) {
-            throw new IllegalStateException(
-                    "Unsupported self-managed Joya DataSource configuration: "
-                            + String.join(", ", unsupportedProperties)
-                            + ". JNDI and XA are not implemented for DataSources created by Joya; "
-                            + "remove these properties and configure JDBC 'url'/'type' instead. "
-                            + "To reuse a Spring-managed primary DataSource, set 'joya.primary.use-spring=true'.");
-        }
-        if (Strings.isBlank(props.getUrl())) {
-            throw new IllegalStateException(
-                    "Failed to create self-managed Joya DataSource under '" + propertyPath
-                            + "': '" + propertyPath + ".url' must be specified (or configure '"
-                            + propertyPath + ".data-source-bean' to reuse an existing Spring DataSource bean).");
-        }
-    }
-
-    /**
-     * 校验复用容器既有 {@link DataSource} Bean 时不得同时配置自建连接/连接池属性，避免语义歧义。
-     */
-    static void validateBeanReference(String propertyPath,
-                                      JoyaDataSourceProperties props,
-                                      @Nullable Environment environment) {
-        List<String> conflicts = new ArrayList<>();
-        if (Strings.isNotBlank(props.getUrl())) {
-            conflicts.add(propertyPath + ".url");
-        }
-        if (Strings.isNotBlank(props.getUsername())) {
-            conflicts.add(propertyPath + ".username");
-        }
-        if (Strings.isNotBlank(props.getPassword())) {
-            conflicts.add(propertyPath + ".password");
-        }
-        if (Strings.isNotBlank(props.getDriverClassName())) {
-            conflicts.add(propertyPath + ".driver-class-name");
-        }
-        if (props.getType() != null) {
-            conflicts.add(propertyPath + ".type");
-        }
-        if (props.getHikari() != null && !props.getHikari().isEmpty()) {
-            conflicts.add(propertyPath + ".hikari");
-        }
-        if (Boolean.TRUE.equals(props.getExposeTransactionManager())) {
-            conflicts.add(propertyPath + ".expose-transaction-manager");
-        }
-        conflicts.addAll(collectUnsupportedJndiOrXa(propertyPath, environment));
-        if (!conflicts.isEmpty()) {
-            throw new IllegalStateException(
-                    "Conflicting Joya DataSource configuration under '" + propertyPath + "': "
-                            + "'data-source-bean' cannot be combined with connection/pool properties ("
-                            + String.join(", ", conflicts) + ").");
-        }
-    }
-
-    static boolean hasCustomConnectionConfig(PrimaryDataSourceProperties props, @Nullable Environment environment) {
-        return Strings.isNotBlank(props.getUrl())
-                || Strings.isNotBlank(props.getUsername())
-                || Strings.isNotBlank(props.getPassword())
-                || Strings.isNotBlank(props.getDriverClassName())
-                || props.getType() != null
-                || (props.getHikari() != null && !props.getHikari().isEmpty())
-                || !collectUnsupportedJndiOrXa("joya.primary", environment).isEmpty();
-    }
-
-    private static List<String> collectUnsupportedJndiOrXa(String propertyPath, @Nullable Environment environment) {
-        if (environment == null) {
-            return List.of();
-        }
-        Binder binder = Binder.get(environment);
-        List<String> found = new ArrayList<>();
-        String jndi = binder.bind(propertyPath + ".jndi-name", String.class).orElse(null);
-        if (Strings.isNotBlank(jndi)) {
-            found.add(propertyPath + ".jndi-name");
-        }
-        String xaClass = binder.bind(propertyPath + ".xa.data-source-class-name", String.class).orElse(null);
-        if (Strings.isNotBlank(xaClass)) {
-            found.add(propertyPath + ".xa.data-source-class-name");
-        }
-        Map<?, ?> xaProps = binder.bind(propertyPath + ".xa.properties", Map.class).orElse(null);
-        if (xaProps != null && !xaProps.isEmpty()) {
-            found.add(propertyPath + ".xa.properties");
-        }
-        return found;
     }
 }

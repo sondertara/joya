@@ -30,7 +30,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalInt;
-import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -143,14 +142,14 @@ public class JdbcExecutor implements Executor {
     }
 
     @Override
-    public <T> Stream<T> queryStream(SqlStatement statement, RowMapper<T> mapper) {
+    public <T> RowCursor<T> openCursor(SqlStatement statement, RowMapper<T> mapper) {
         var dbType = statement.metadata().dbType();
         int fetchSize = dbType != null ? dbType.defaultStreamFetchSize() : 2000;
-        return queryStream(statement, mapper, fetchSize);
+        return openCursor(statement, mapper, fetchSize);
     }
 
     @Override
-    public <T> Stream<T> queryStream(SqlStatement statement, RowMapper<T> mapper, int fetchSize) {
+    public <T> RowCursor<T> openCursor(SqlStatement statement, RowMapper<T> mapper, int fetchSize) {
         Connection conn = null;
         PreparedStatement ps = null;
         ResultSet rs = null;
@@ -162,21 +161,13 @@ public class JdbcExecutor implements Executor {
             final Connection capturedConn = conn;
             final PreparedStatement capturedPs = ps;
             final ResultSet capturedRs = rs;
-            boolean txManaged = connections.managesStreamLifecycle();
-            java.util.concurrent.atomic.AtomicBoolean resourcesClosed = new java.util.concurrent.atomic.AtomicBoolean();
-            Runnable closeJdbc = () -> {
-                if (resourcesClosed.compareAndSet(false, true)) {
-                    closeStreamResources(capturedRs, capturedPs, capturedConn, null);
-                }
-            };
-            Stream<T> rawStream = new ResultSetSpliterator<>(
+            Runnable closeJdbc = () -> closeStreamResources(capturedRs, capturedPs, capturedConn, null);
+            return new ResultSetCursor<>(
                     capturedRs,
                     mapper,
                     connections::checkStreamAccess,
-                    sqlEx -> exceptionTranslator.translate("queryStream", statement, sqlEx),
-                    txManaged ? null : closeJdbc)
-                    .stream();
-            return connections.onStreamClose(rawStream, closeJdbc);
+                    sqlEx -> exceptionTranslator.translate("openCursor", statement, sqlEx),
+                    closeJdbc);
         } catch (Throwable t) {
             closeStreamResourcesOnError(rs, ps, conn, t);
             if (t instanceof RuntimeException re) {
@@ -186,7 +177,7 @@ public class JdbcExecutor implements Executor {
                 throw err;
             }
             if (t instanceof SQLException sqlException) {
-                throw exceptionTranslator.translate("queryStream", statement, sqlException);
+                throw exceptionTranslator.translate("openCursor", statement, sqlException);
             }
             throw new DbException(t);
         }

@@ -98,7 +98,7 @@ Requirements: **JDK 17+** (`joya-spring-boot-starter` targets **Spring Boot 3.x*
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-spring-boot-starter</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
 </dependency>
 <!-- Includes spring-boot-starter-jdbc (HikariCP + JDBC + Tx) and jakarta.persistence-api.
      Just add your JDBC driver (e.g. mysql-connector-j / postgresql) and start coding. -->
@@ -107,7 +107,7 @@ Requirements: **JDK 17+** (`joya-spring-boot-starter` targets **Spring Boot 3.x*
 ### Spring Boot 3 (Gradle Kotlin DSL)
 
 ```kotlin
-implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.0")
+implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.1")
 ```
 
 ### Pure Java / No Spring (Maven & Gradle)
@@ -116,12 +116,12 @@ implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.0")
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-core</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
 </dependency>
 ```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-core:1.2.0")
+implementation("com.sondertara.joya:joya-core:1.2.1")
 ```
 
 ---

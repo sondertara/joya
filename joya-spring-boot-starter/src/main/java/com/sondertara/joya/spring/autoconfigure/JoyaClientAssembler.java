@@ -10,7 +10,6 @@ import com.sondertara.joya.core.kernel.interceptor.SqlRewriter;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionListener;
 import com.sondertara.joya.core.naming.TableNameResolver;
 import com.sondertara.joya.spring.autoconfigure.JoyaProperties.JoyaDataSourceProperties;
-import com.sondertara.joya.spring.autoconfigure.JoyaProperties.PrimaryDataSourceProperties;
 import com.sondertara.joya.spring.support.JoyaManagedTransactionManager;
 import com.sondertara.joya.spring.support.SpringConnectionProvider;
 import com.sondertara.joya.spring.support.SpringSqlExceptionTranslator;
@@ -22,6 +21,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.boot.autoconfigure.transaction.TransactionManagerCustomizers;
 import org.springframework.core.env.Environment;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -66,117 +66,60 @@ final class JoyaClientAssembler {
     JoyaClientRegistry assemble(List<JoyaClientCustomizer> customizers) {
         Map<String, JoyaClient> clients = new LinkedHashMap<>();
         Map<String, DataSource> sidecarDataSources = new LinkedHashMap<>();
+        Map<String, DataSource> healthCheckDataSources = new LinkedHashMap<>();
         Map<String, JoyaManagedTransactionManager> exposedTransactionManagers = new LinkedHashMap<>();
         List<AutoCloseable> managedResources = new ArrayList<>();
 
         try {
-            PrimaryDataSourceProperties primaryProps = properties.getPrimary();
-            String primaryName = Strings.isBlank(primaryProps.getName())
-                    ? JoyaClientRegistry.PRIMARY
-                    : primaryProps.getName().trim();
+            List<DataSourceSpec> specs = DataSourceSpecResolver.resolveAndValidateAll(properties, environment);
+            String primaryName = specs.get(0).name();
 
-            DataSource primaryDataSource;
-            PlatformTransactionManager primaryTxManager;
-            if (primaryProps.isUseSpring()) {
-                if (Strings.isNotBlank(primaryProps.getDataSourceBean())) {
-                    JoyaDataSourceFactory.validateBeanReference("joya.primary", primaryProps, environment);
-                    primaryDataSource = resolveDataSourceBean("joya.primary", primaryProps.getDataSourceBean());
-                    primaryTxManager = resolveExplicitOrOptionalTxManager(
-                            "joya.primary", primaryProps, primaryDataSource, false);
-                } else {
-                    if (Boolean.TRUE.equals(primaryProps.getExposeTransactionManager())) {
-                        throw new IllegalStateException(
-                                "Conflicting Joya DataSource configuration under 'joya.primary': "
-                                        + "'expose-transaction-manager=true' is only valid for self-managed DataSources "
-                                        + "(set 'use-spring=false', or let Spring Boot manage the primary transactionManager).");
-                    }
-                    if (JoyaDataSourceFactory.hasCustomConnectionConfig(primaryProps, environment)) {
-                        log.warn("[Joya] 'joya.primary.use-spring' is true: custom connection/pool properties under 'joya.primary' "
-                                + "(url/username/password/driver-class-name/type/hikari) will be ignored and Spring's native DataSource will be used instead. "
-                                + "Set 'joya.primary.use-spring=false' if you want to use the custom primary datasource.");
-                    }
-                    primaryDataSource = JoyaDataSourceFactory.resolvePrimary(
-                            primaryName, springDataSourceProvider, beanFactory);
-                    primaryTxManager = Strings.isNotBlank(primaryProps.getTransactionManagerBean())
-                            ? resolveExplicitTxManager("joya.primary", primaryProps.getTransactionManagerBean(), primaryDataSource)
-                            : JoyaTransactionManagerResolver.resolve(primaryDataSource, externalTxManagers());
-                }
-            } else if (Strings.isNotBlank(primaryProps.getDataSourceBean())) {
-                JoyaDataSourceFactory.validateBeanReference("joya.primary", primaryProps, environment);
-                primaryDataSource = resolveDataSourceBean("joya.primary", primaryProps.getDataSourceBean());
-                primaryTxManager = resolveExplicitOrOptionalTxManager(
-                        "joya.primary", primaryProps, primaryDataSource, true);
-            } else {
-                if (Strings.isNotBlank(primaryProps.getTransactionManagerBean())) {
-                    throw new IllegalStateException(
-                            "Conflicting Joya DataSource configuration under 'joya.primary': "
-                                    + "'transaction-manager-bean' cannot be used with self-managed primary DataSource; "
-                                    + "set 'use-spring=true' or specify 'data-source-bean'.");
-                }
-                JoyaDataSourceFactory.validateSelfManaged("joya.primary", primaryProps, environment);
-                primaryDataSource = JoyaDataSourceFactory.buildSelfManaged("joya.primary", primaryName, primaryProps);
-                if (primaryDataSource instanceof AutoCloseable closeable) {
-                    managedResources.add(closeable);
-                }
-                sidecarDataSources.put(primaryName, primaryDataSource);
-                Boolean exposePrimaryTm = primaryProps.getExposeTransactionManager();
-                boolean shouldExposePrimaryTm = Boolean.TRUE.equals(exposePrimaryTm)
-                        || (exposePrimaryTm == null && !JoyaTransactionManagerResolver.hasExternalTransactionManager(beanFactory));
-                if (shouldExposePrimaryTm) {
-                    JoyaManagedTransactionManager managedTm = new JoyaManagedTransactionManager(primaryDataSource);
-                    primaryTxManager = managedTm;
-                    exposedTransactionManagers.put(primaryName, managedTm);
-                } else {
-                    primaryTxManager = null;
-                }
-            }
-
-            clients.put(primaryName, buildClient(primaryName, primaryProps, primaryDataSource,
-                    primaryTxManager, customizers));
-
-            List<JoyaDataSourceProperties> extraDataSources = properties.getDatasources();
-            for (int index = 0; index < extraDataSources.size(); index++) {
-                JoyaDataSourceProperties dsProps = extraDataSources.get(index);
-                String name = dsProps.getName() == null ? "" : dsProps.getName().trim();
-                if (name.isEmpty()) {
-                    throw new IllegalArgumentException("Each item in joya.datasources must specify a non-empty 'name'.");
-                }
-                if (clients.containsKey(name)) {
-                    throw new IllegalArgumentException("Duplicate Joya datasource name '" + name + "'.");
-                }
-                String propertyPath = "joya.datasources[" + index + "]";
-                DataSource extraDataSource;
-                PlatformTransactionManager extraTxManager;
-                if (Strings.isNotBlank(dsProps.getDataSourceBean())) {
-                    JoyaDataSourceFactory.validateBeanReference(propertyPath, dsProps, environment);
-                    extraDataSource = resolveDataSourceBean(propertyPath, dsProps.getDataSourceBean());
-                    extraTxManager = resolveExplicitOrOptionalTxManager(
-                            propertyPath, dsProps, extraDataSource, true);
-                } else {
-                    if (Strings.isNotBlank(dsProps.getTransactionManagerBean())) {
-                        throw new IllegalStateException(
-                                "Conflicting Joya DataSource configuration under '" + propertyPath + "': "
-                                        + "'transaction-manager-bean' requires 'data-source-bean' to be specified.");
-                    }
-                    JoyaDataSourceFactory.validateSelfManaged(propertyPath, dsProps, environment);
-                    extraDataSource = JoyaDataSourceFactory.buildSelfManaged(propertyPath, name, dsProps);
-                    if (extraDataSource instanceof AutoCloseable closeable) {
+            for (DataSourceSpec spec : specs) {
+                DataSource dataSource;
+                PlatformTransactionManager txManager;
+                if (spec instanceof DataSourceSpec.SpringPrimary springPrimary) {
+                    dataSource = JoyaDataSourceFactory.resolvePrimary(
+                            springPrimary.name(), springDataSourceProvider, beanFactory);
+                    txManager = resolveTxManager(
+                            springPrimary.propertyPath(),
+                            springPrimary.transactionManagerBean(),
+                            dataSource,
+                            false,
+                            springPrimary.strictTransactionBinding());
+                } else if (spec instanceof DataSourceSpec.BeanRef beanRef) {
+                    dataSource = resolveDataSourceBean(beanRef.propertyPath(), beanRef.dataSourceBean());
+                    txManager = resolveTxManager(
+                            beanRef.propertyPath(),
+                            beanRef.transactionManagerBean(),
+                            dataSource,
+                            !beanRef.primary(),
+                            beanRef.strictTransactionBinding());
+                } else if (spec instanceof DataSourceSpec.SelfManaged selfManaged) {
+                    dataSource = JoyaDataSourceFactory.buildSelfManaged(
+                            selfManaged.propertyPath(), selfManaged.name(), selfManaged.properties());
+                    if (dataSource instanceof AutoCloseable closeable) {
                         managedResources.add(closeable);
                     }
-                    sidecarDataSources.put(name, extraDataSource);
-                    if (Boolean.TRUE.equals(dsProps.getExposeTransactionManager())) {
-                        JoyaManagedTransactionManager managedTm = new JoyaManagedTransactionManager(extraDataSource);
-                        extraTxManager = managedTm;
-                        exposedTransactionManagers.put(name, managedTm);
-                    } else {
-                        extraTxManager = null;
+                    sidecarDataSources.put(selfManaged.name(), dataSource);
+                    if (selfManaged.healthCheck()) {
+                        healthCheckDataSources.put(selfManaged.name(), dataSource);
                     }
+                    if (shouldExposeManagedTransactionManager(selfManaged)) {
+                        JoyaManagedTransactionManager managedTm = createManagedTransactionManager(dataSource);
+                        txManager = managedTm;
+                        exposedTransactionManagers.put(selfManaged.name(), managedTm);
+                    } else {
+                        txManager = null;
+                    }
+                } else {
+                    throw new IllegalStateException("Unsupported DataSourceSpec: " + spec);
                 }
-                clients.put(name, buildClient(name, dsProps, extraDataSource, extraTxManager, customizers));
+                clients.put(spec.name(), buildClient(spec.name(), spec.properties(), dataSource, txManager, customizers));
             }
 
             return new JoyaClientRegistry(
-                    primaryName, clients, managedResources, sidecarDataSources, exposedTransactionManagers);
+                    primaryName, clients, managedResources, sidecarDataSources,
+                    healthCheckDataSources, exposedTransactionManagers);
         } catch (RuntimeException | Error failure) {
             closeManagedResourcesAfterFailure(managedResources, failure);
             throw failure;
@@ -197,16 +140,38 @@ final class JoyaClientAssembler {
         }
     }
 
-    private PlatformTransactionManager resolveExplicitOrOptionalTxManager(String propertyPath,
-                                                                         JoyaDataSourceProperties props,
-                                                                         DataSource targetDataSource,
-                                                                         boolean optionalMatch) {
-        if (Strings.isNotBlank(props.getTransactionManagerBean())) {
-            return resolveExplicitTxManager(propertyPath, props.getTransactionManagerBean(), targetDataSource);
+    private boolean shouldExposeManagedTransactionManager(DataSourceSpec.SelfManaged selfManaged) {
+        if (!selfManaged.primary()) {
+            return selfManaged.explicitlyExposesTransactionManager();
+        }
+        boolean autoConfiguredPrimaryTmBean =
+                beanFactory.containsBeanDefinition("transactionManager")
+                        && JoyaTransactionManagerResolver.isJoyaManagedTransactionManager(
+                                beanFactory, "transactionManager");
+        return selfManaged.explicitlyExposesTransactionManager()
+                || autoConfiguredPrimaryTmBean
+                || (selfManaged.allowsAutoExposePrimaryTransactionManager()
+                        && !JoyaTransactionManagerResolver.hasExternalTransactionManager(beanFactory));
+    }
+
+    private JoyaManagedTransactionManager createManagedTransactionManager(DataSource dataSource) {
+        JoyaManagedTransactionManager managedTm = new JoyaManagedTransactionManager(dataSource);
+        beanFactory.getBeanProvider(TransactionManagerCustomizers.class)
+                .ifAvailable(customizers -> customizers.customize(managedTm));
+        return managedTm;
+    }
+
+    private @Nullable PlatformTransactionManager resolveTxManager(String propertyPath,
+                                                                  @Nullable String transactionManagerBean,
+                                                                  DataSource targetDataSource,
+                                                                  boolean optionalMatch,
+                                                                  boolean strict) {
+        if (Strings.isNotBlank(transactionManagerBean)) {
+            return resolveExplicitTxManager(propertyPath, transactionManagerBean, targetDataSource);
         }
         return optionalMatch
                 ? JoyaTransactionManagerResolver.resolveOptional(targetDataSource, externalTxManagers())
-                : JoyaTransactionManagerResolver.resolve(targetDataSource, externalTxManagers());
+                : JoyaTransactionManagerResolver.resolve(targetDataSource, externalTxManagers(), strict);
     }
 
     private PlatformTransactionManager resolveExplicitTxManager(String propertyPath,

@@ -1,11 +1,13 @@
 package com.sondertara.joya.spring.mapper;
 
+import com.sondertara.joya.core.JoyaClient;
 import com.sondertara.joya.core.mapper.JoyaMapper;
 import com.sondertara.joya.spring.annotation.JoyaMapperScan;
 import com.sondertara.joya.spring.annotation.JoyaMapperScans;
 import com.sondertara.joya.spring.autoconfigure.JoyaClientRegistry;
 import com.sondertara.joya.utils.Strings;
 import com.sondertara.joya.utils.TypeUtils;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.ListableBeanFactory;
@@ -25,6 +27,7 @@ import org.springframework.context.EnvironmentAware;
 import org.springframework.context.ResourceLoaderAware;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.context.annotation.ImportBeanDefinitionRegistrar;
+import org.springframework.core.Ordered;
 import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotationAttributes;
 import org.springframework.core.annotation.MergedAnnotation;
@@ -39,7 +42,9 @@ import org.springframework.util.ClassUtils;
 import org.springframework.util.StringUtils;
 
 import java.beans.Introspector;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -47,15 +52,19 @@ import java.util.Set;
  * 处理 {@link JoyaMapperScan} / {@link JoyaMapperScans} 的包扫描注册器：
  * <ul>
  *   <li>在 {@code ImportBeanDefinitionRegistrar} 阶段仅收集扫描指令并注册基础设施级
- *       {@link BeanDefinitionRegistryPostProcessor}，确保在全应用所有 {@code @Configuration} 的 {@code @Bean}
- *       注册完成后再统一扫描，避免子配置类声明同名 {@code @Bean UserMapper} 时触发覆盖冲突；</li>
+ *       {@link BeanDefinitionRegistryPostProcessor}（{@link Ordered#LOWEST_PRECEDENCE}），确保在全应用所有
+ *       {@code @Configuration} 与 {@code NamedClientRegistrar} 的 {@link JoyaClient} 注册完成后再统一扫描，
+ *       避免子配置类声明同名 {@code @Bean UserMapper} 时触发覆盖冲突；</li>
  *   <li>仅接纳具化了实体类型参数的独立 {@link JoyaMapper} 子接口（自动忽略泛型中间父接口与实现类）；</li>
- *   <li>主库 Mapper 同步赋予 {@code @Primary} 与 {@code @Qualifier(primaryName)}，与 {@code JoyaClient} 对称；</li>
- *   <li>采用构造器参数 + {@link FactoryBean#OBJECT_TYPE_ATTRIBUTE} 注册 {@link JoyaMapperFactoryBean}，
- *       原生兼容 Spring Boot 3 AOT 且不在扫描阶段实例化任何业务或数据源 Bean。</li>
+ *   <li>命中容器内目标 {@link JoyaClient} Bean 时，直接使用 Spring 原生声明式 {@code factoryBeanName + factoryMethodName("mapper")}
+ *       注册，让容器原生接管初始化依赖链、优雅停机逆序销毁与 AOT；仅在找不到对应 {@code JoyaClient} 定义的动态边缘场景回退
+ *       {@link JoyaMapperFactoryBean}。</li>
  * </ul>
  */
 public final class JoyaMapperScannerRegistrar implements ImportBeanDefinitionRegistrar {
+
+    private static final String SCANNED_MAPPER_TYPE_ATTR = JoyaMapperScannerRegistrar.class.getName() + ".type";
+    private static final String SCANNED_MAPPER_CLIENT_ATTR = JoyaMapperScannerRegistrar.class.getName() + ".client";
 
     @Override
     public void registerBeanDefinitions(AnnotationMetadata importingClassMetadata,
@@ -124,7 +133,7 @@ public final class JoyaMapperScannerRegistrar implements ImportBeanDefinitionReg
      * 在所有 {@code @Configuration} 类的 {@code @Bean} 定义注册完毕后执行包扫描的基础设施处理器。
      */
     public static final class JoyaMapperScannerConfigurer
-            implements BeanDefinitionRegistryPostProcessor, ResourceLoaderAware, EnvironmentAware {
+            implements BeanDefinitionRegistryPostProcessor, Ordered, ResourceLoaderAware, EnvironmentAware {
 
         private final String[] rawBasePackages;
         private final String rawClient;
@@ -134,6 +143,11 @@ public final class JoyaMapperScannerRegistrar implements ImportBeanDefinitionReg
         public JoyaMapperScannerConfigurer(String[] rawBasePackages, String rawClient) {
             this.rawBasePackages = rawBasePackages == null ? new String[0] : rawBasePackages.clone();
             this.rawClient = rawClient == null ? "" : rawClient;
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.LOWEST_PRECEDENCE;
         }
 
         @Override
@@ -267,7 +281,7 @@ public final class JoyaMapperScannerRegistrar implements ImportBeanDefinitionReg
                 if (isSameScannedMapper(existingBd, mapperClass, effectiveClient, primaryName)) {
                     return true;
                 }
-                if (!JoyaMapperFactoryBean.class.getName().equals(existingBd.getBeanClassName())) {
+                if (!isScannedMapper(existingBd)) {
                     Set<String> userQualifiers = extractBeanQualifierValues(existingBd);
                     if (userQualifiers.isEmpty()
                             || existingBd.isPrimary() && targetsPrimary
@@ -309,10 +323,22 @@ public final class JoyaMapperScannerRegistrar implements ImportBeanDefinitionReg
         return values;
     }
 
+    private static boolean isScannedMapper(BeanDefinition bd) {
+        return bd.hasAttribute(SCANNED_MAPPER_TYPE_ATTR)
+                || JoyaMapperFactoryBean.class.getName().equals(bd.getBeanClassName());
+    }
+
     private static boolean isSameScannedMapper(BeanDefinition bd,
                                                Class<?> mapperClass,
                                                String effectiveClient,
                                                String primaryName) {
+        if (bd.hasAttribute(SCANNED_MAPPER_TYPE_ATTR)) {
+            Object existingType = bd.getAttribute(SCANNED_MAPPER_TYPE_ATTR);
+            Object existingQualifier = bd.getAttribute(SCANNED_MAPPER_CLIENT_ATTR);
+            String targetQualifier = isPrimaryTarget(effectiveClient, primaryName) ? primaryName : effectiveClient;
+            boolean sameType = mapperClass.equals(existingType) || mapperClass.getName().equals(existingType);
+            return sameType && Objects.equals(targetQualifier, existingQualifier);
+        }
         if (!JoyaMapperFactoryBean.class.getName().equals(bd.getBeanClassName())) {
             return false;
         }
@@ -355,18 +381,81 @@ public final class JoyaMapperScannerRegistrar implements ImportBeanDefinitionReg
         boolean targetsPrimary = isPrimaryTarget(effectiveClient, primaryName);
         String targetQualifier = targetsPrimary ? primaryName : effectiveClient;
         String beanName = resolveUniqueMapperBeanName(registry, mapperClass, targetsPrimary ? "" : effectiveClient);
+        String targetClientBeanName = resolveTargetClientBeanName(registry, effectiveClient, primaryName);
 
-        RootBeanDefinition bd = new RootBeanDefinition(JoyaMapperFactoryBean.class);
-        bd.setTargetType(ResolvableType.forClassWithGenerics(JoyaMapperFactoryBean.class, mapperClass));
-        bd.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, mapperClass);
-        bd.getConstructorArgumentValues().addIndexedArgumentValue(0, mapperClass);
-        bd.getConstructorArgumentValues().addIndexedArgumentValue(1, effectiveClient);
+        RootBeanDefinition bd;
+        if (targetClientBeanName != null) {
+            bd = new RootBeanDefinition(mapperClass);
+            bd.setTargetType(mapperClass);
+            bd.setFactoryBeanName(targetClientBeanName);
+            bd.setFactoryMethodName("mapper");
+            bd.getConstructorArgumentValues().addIndexedArgumentValue(0, mapperClass);
+        } else {
+            bd = new RootBeanDefinition(JoyaMapperFactoryBean.class);
+            bd.setTargetType(ResolvableType.forClassWithGenerics(JoyaMapperFactoryBean.class, mapperClass));
+            bd.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, mapperClass);
+            bd.getConstructorArgumentValues().addIndexedArgumentValue(0, mapperClass);
+            bd.getConstructorArgumentValues().addIndexedArgumentValue(1, effectiveClient);
+            if (registry instanceof ListableBeanFactory lbf) {
+                String[] registryBeanNames = lbf.getBeanNamesForType(JoyaClientRegistry.class, true, false);
+                if (registryBeanNames.length > 0) {
+                    bd.setDependsOn(registryBeanNames);
+                }
+            }
+        }
+        bd.setAttribute(SCANNED_MAPPER_TYPE_ATTR, mapperClass);
+        bd.setAttribute(SCANNED_MAPPER_CLIENT_ATTR, targetQualifier);
         bd.setAutowireMode(AbstractBeanDefinition.AUTOWIRE_NO);
         bd.addQualifier(new AutowireCandidateQualifier(Qualifier.class, targetQualifier));
         if (targetsPrimary && !hasExistingPrimaryBean(registry, mapperClass)) {
             bd.setPrimary(true);
         }
         registry.registerBeanDefinition(beanName, bd);
+    }
+
+    private static @Nullable String resolveTargetClientBeanName(BeanDefinitionRegistry registry,
+                                                                String effectiveClient,
+                                                                String primaryName) {
+        if (!(registry instanceof ListableBeanFactory lbf)) {
+            return null;
+        }
+        String[] clientBeans = lbf.getBeanNamesForType(JoyaClient.class, true, false);
+        if (clientBeans.length == 0) {
+            return null;
+        }
+        boolean targetsPrimary = isPrimaryTarget(effectiveClient, primaryName);
+        if (targetsPrimary) {
+            if (clientBeans.length == 1) {
+                return clientBeans[0];
+            }
+            List<String> primaryCandidates = new ArrayList<>();
+            for (String beanName : clientBeans) {
+                if (registry.containsBeanDefinition(beanName) && registry.getBeanDefinition(beanName).isPrimary()) {
+                    primaryCandidates.add(beanName);
+                }
+            }
+            if (primaryCandidates.size() == 1) {
+                return primaryCandidates.get(0);
+            }
+            if (registry.containsBeanDefinition("joyaClient")) {
+                return "joyaClient";
+            }
+        }
+        List<String> qualifiedMatches = new ArrayList<>();
+        String expectedQualifier = targetsPrimary ? primaryName : effectiveClient;
+        for (String beanName : clientBeans) {
+            if (beanName.equals(expectedQualifier)) {
+                qualifiedMatches.add(beanName);
+                continue;
+            }
+            if (registry.containsBeanDefinition(beanName)) {
+                BeanDefinition bd = registry.getBeanDefinition(beanName);
+                if (extractBeanQualifierValues(bd).contains(expectedQualifier)) {
+                    qualifiedMatches.add(beanName);
+                }
+            }
+        }
+        return qualifiedMatches.size() == 1 ? qualifiedMatches.get(0) : null;
     }
 
     private static String resolveUniqueMapperBeanName(BeanDefinitionRegistry registry,

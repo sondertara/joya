@@ -2,7 +2,26 @@
 
 本文件记录 Joya 各版本的架构契约、安全修复与重要行为变更。
 
-## [Unreleased]
+## [1.2.1] - 2026-12-03
+
+### Added（新增能力）
+- **数据库初始化时序保证与单库健康检查开关（`joya-spring-boot-starter`）**：
+  - `JoyaAutoConfiguration` 补充 `SqlInitializationAutoConfiguration` 排序并导入 `DatabaseInitializationDependencyConfigurer`，新增 `JoyaDependsOnDatabaseInitializationDetector`（注册于 `META-INF/spring.factories`），确保包括自定义 `@Bean JoyaClient` 在内的所有客户端均在 Flyway / Liquibase / `schema.sql` 建表完成之后初始化。
+  - `joya.primary` / `joya.datasources[i]` 新增 `health-check` 配置开关（默认 `true`），支持将非核心归档/报表旁路库从 `joyaHealthContributor` 中排除而不影响其 Micrometer Hikari 指标采集。
+  - 新增 `joya.primary.strict-transaction-binding`（默认 `true`）：当 `use-spring=true` 或主库配置 `data-source-bean` 且容器存在未匹配主 `DataSource` 的关系型事务管理器（`DataSourceTransactionManager` / `JpaTransactionManager` / 绑定 `DataSource` 的 `ResourceTransactionManager`）时默认 Fail-Fast 阻断启动（不误杀异构非关系型事务管理器，显式设为 `false` 可降级纯 JDBC 引擎）。
+
+### Changed（架构演进）
+- **`RowCursor` Pull 游标与单层流式观测重构（`joya-core`）**：
+  - `Executor` 端口流式查询由 Push 态 `queryStream` 升级为 Pull 态 `openCursor`（新增 `RowCursor` 与 `ResultSetCursor`，移除 `ResultSetSpliterator`）；`ExecutionObserver.observeStream` 在游标之上构建唯一一层 `Stream` 与单一 `closeRegistrar` 关闭钩子，覆写 `forEachRemaining` 消除每行 Lambda 分配，物理隔离游标/映射异常（`onError`）与下游业务异常，并以单调终态控制防止逃逸流关闭后倒置触发 `onError`。
+- **`DataSourceSpec` 密封装配模型与 `@JoyaMapperScan` 原生声明式依赖图（`joya-spring-boot-starter`）**：
+  - 引入 `sealed interface DataSourceSpec`（`SpringPrimary` / `BeanRef` / `SelfManaged`）与单一 `DataSourceSpecResolver` 归类校验入口，统一 `JoyaAutoConfiguration`、`JoyaNamedClientsAutoConfiguration`、`JoyaClientAssembler` 的分支逻辑与主库 `BeanRef` 严格事务语义，彻底消除配置条件分裂。
+  - `@JoyaMapperScan` 扫描注册器实现 `Ordered`（排在 `NamedClientRegistrar` 之后），命中目标 `JoyaClient` Bean 时直接使用 Spring 原生声明式 `factoryBeanName + factoryMethodName("mapper")` 注册，由容器原生接管初始化依赖与优雅停机逆序销毁（边缘动态场景回退精简后的 `JoyaMapperFactoryBean`）。
+
+### Fixed（缺陷修复与生产加固）
+- **事务管理器定制、条件收窄与测试切片补齐（`joya-spring-boot-starter`）**：
+  - 自管 `JoyaManagedTransactionManager` 装配时自动应用 `TransactionManagerCustomizers`（同步于 `@JoyaTest` 补入 `TransactionManagerCustomizationAutoConfiguration`），使 `spring.transaction.*` 全局配置生效；主 `transactionManager` 退让条件收窄为 `PlatformTransactionManager.class`，避免非平台型 `TransactionManager`（如响应式管理器）误伤主 JDBC 事务管理器。
+- **位置参数 SQL 日志兜底脱敏（`joya-spring-boot-starter`）**：
+  - 默认 `joya.sql-log-redact-patterns` 补充 `api[_-]?key`、`access[_-]?key`、`private[_-]?key`，并在 `JoyaSqlLogSupport` 中对含敏感标识符词元（含多行 SQL 及引号内连字符列名）的原生 `?` 位置参数做整句位置参数兜底掩码，同时保留 `:name` 具名参数精确脱敏。
 
 ## [1.2.0] - 2026-11-24
 

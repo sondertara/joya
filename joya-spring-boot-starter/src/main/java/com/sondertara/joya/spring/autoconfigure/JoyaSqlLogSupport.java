@@ -1,5 +1,6 @@
 package com.sondertara.joya.spring.autoconfigure;
 
+import com.sondertara.joya.core.kernel.statement.ParameterSource;
 import com.sondertara.joya.core.kernel.statement.SqlParameter;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 
@@ -157,17 +158,86 @@ final class JoyaSqlLogSupport {
 
     /**
      * 生成可安全打印的参数值列表；未配置模式时直接复用原始值（零拷贝语义）。
+     *
+     * <p>对于原生位置参数（{@code ?}，默认名称 {@code arg_N} 且来源为 {@link ParameterSource#RAW}），
+     * 无法直接从参数名识别敏感列；若 SQL 语句中出现命中脱敏正则的标识符词元，则对该句中的匿名位置参数做兜底掩码，
+     * 同时不影响已携带真实字段名的具名参数（{@code :name}）与 DSL 参数。
      */
     static List<Object> maskedArgs(SqlStatement statement, List<Pattern> patterns) {
         List<SqlParameter> parameters = statement.parameters();
-        if (patterns.isEmpty()) {
+        if (patterns.isEmpty() || parameters.isEmpty()) {
             return statement.args();
         }
+        boolean[] anonymous = new boolean[parameters.size()];
+        boolean hasAnonymousPositional = false;
+        for (int i = 0; i < parameters.size(); i++) {
+            if (isAnonymousPositional(parameters.get(i))) {
+                anonymous[i] = true;
+                hasAnonymousPositional = true;
+            }
+        }
+        boolean sqlHasSensitiveIdentifier = hasAnonymousPositional
+                && containsSensitiveIdentifier(statement.sql(), patterns);
         List<Object> masked = new ArrayList<>(parameters.size());
-        for (SqlParameter parameter : parameters) {
-            masked.add(isSensitive(parameter.name(), patterns) ? MASK : parameter.value());
+        for (int i = 0; i < parameters.size(); i++) {
+            SqlParameter parameter = parameters.get(i);
+            boolean redact = (sqlHasSensitiveIdentifier && anonymous[i])
+                    || isSensitive(parameter.name(), patterns);
+            masked.add(redact ? MASK : parameter.value());
         }
         return masked;
+    }
+
+    private static boolean isAnonymousPositional(SqlParameter parameter) {
+        if (parameter.source() != ParameterSource.RAW) {
+            return false;
+        }
+        String name = parameter.name();
+        if (name == null || !name.startsWith("arg_") || name.length() <= 4) {
+            return false;
+        }
+        return ("arg_" + parameter.index()).equals(name);
+    }
+
+    private static boolean containsSensitiveIdentifier(String sql, List<Pattern> patterns) {
+        if (sql == null || sql.isEmpty()) {
+            return false;
+        }
+        int len = sql.length();
+        int i = 0;
+        while (i < len) {
+            if (!isWordChar(sql.charAt(i))) {
+                i++;
+                continue;
+            }
+            int compoundStart = i;
+            int segStart = i;
+            while (i < len) {
+                char c = sql.charAt(i);
+                if (isWordChar(c)) {
+                    i++;
+                } else if (c == '-' && i + 1 < len && isWordChar(sql.charAt(i + 1))) {
+                    if (isSensitive(sql.substring(segStart, i), patterns)) {
+                        return true;
+                    }
+                    i++;
+                    segStart = i;
+                } else {
+                    break;
+                }
+            }
+            if (isSensitive(sql.substring(segStart, i), patterns)) {
+                return true;
+            }
+            if (segStart != compoundStart && isSensitive(sql.substring(compoundStart, i), patterns)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
     }
 
     private static boolean isSensitive(String name, List<Pattern> patterns) {

@@ -716,8 +716,8 @@ class DialectBatchAndMappingTest {
                 StatementMetadata.builder(Operation.SELECT).build());
         org.junit.jupiter.api.Assertions.assertThrows(
                 IllegalStateException.class,
-                () -> customExec.queryStream(failingStmt, rs -> 1L));
-        assertTrue(releasedOnRuntimeError.get(), "Connection must be released when queryStream throws RuntimeException");
+                () -> customExec.openCursor(failingStmt, rs -> 1L));
+        assertTrue(releasedOnRuntimeError.get(), "Connection must be released when openCursor throws RuntimeException");
 
         // 2. ScriptRunner 在显式事务连接（autoCommit=false）下执行不得无条件回滚外层已执行的写操作
         joya.tx(tx -> tx.withConnection(conn -> {

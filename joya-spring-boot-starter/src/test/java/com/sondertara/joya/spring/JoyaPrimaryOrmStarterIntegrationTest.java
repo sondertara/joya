@@ -1,14 +1,17 @@
 package com.sondertara.joya.spring;
 
 import com.sondertara.joya.core.JoyaClient;
+import com.sondertara.joya.spring.annotation.JoyaMapperScan;
 import com.sondertara.joya.spring.autoconfigure.JoyaActuatorAutoConfiguration;
 import com.sondertara.joya.spring.autoconfigure.JoyaAutoConfiguration;
 import com.sondertara.joya.spring.autoconfigure.JoyaClientCustomizer;
 import com.sondertara.joya.spring.autoconfigure.JoyaClientRegistry;
 import com.sondertara.joya.spring.autoconfigure.JoyaNamedClientsAutoConfiguration;
 import com.sondertara.joya.spring.autoconfigure.JoyaObservationAutoConfiguration;
+import com.sondertara.joya.spring.support.JoyaManagedTransactionManager;
 import com.sondertara.joya.spring.support.JoyaObservationExecutionListener;
 import com.sondertara.joya.spring.test.order.OrderRecord;
+import com.sondertara.joya.spring.test.order.OrderRecordMapper;
 import com.sondertara.joya.spring.test.user.UserAccount;
 import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -16,22 +19,46 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
+import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
+import org.springframework.beans.factory.support.RootBeanDefinition;
+import org.springframework.boot.actuate.health.CompositeHealthContributor;
+import org.springframework.boot.actuate.health.HealthContributor;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.actuate.health.Status;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration;
+import org.springframework.boot.autoconfigure.sql.init.SqlInitializationAutoConfiguration;
 import org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration;
+import org.springframework.boot.autoconfigure.transaction.TransactionManagerCustomizationAutoConfiguration;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.context.annotation.Primary;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.TransactionManager;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import javax.sql.DataSource;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -404,6 +431,32 @@ class JoyaPrimaryOrmStarterIntegrationTest {
                     assertThrows(RuntimeException.class, () -> joya.sql("SELECT * FROM no_such_table_obs").listMap());
                     assertEquals(1, handler.errors.size());
                     assertEquals(1, handler.stopped.size());
+
+                    // 4. 流式查询消费中途因数据库/类型转换失败：准确回调 onError 且不遗漏 stop
+                    joya.sql("INSERT INTO obs_item (id, name) VALUES (3, 'not-a-number')").update();
+                    handler.started.clear();
+                    handler.stopped.clear();
+                    handler.errors.clear();
+                    try (Stream<Integer> failingStream = joya.sql("SELECT name FROM obs_item WHERE id = 3")
+                            .stream(Integer.class)) {
+                        assertThrows(RuntimeException.class, () -> failingStream.forEach(v -> {
+                        }));
+                    }
+                    assertEquals(1, handler.errors.size(), "流式消费阶段底层转换/游标异常必须上报 Observation.error");
+                    assertEquals(1, handler.stopped.size());
+
+                    // 5. 流式查询下游消费者抛出纯业务异常：绝不误报为 SQL 错误
+                    handler.started.clear();
+                    handler.stopped.clear();
+                    handler.errors.clear();
+                    try (Stream<String> healthyStream = joya.sql("SELECT name FROM obs_item WHERE id = 1")
+                            .stream(String.class)) {
+                        assertThrows(IllegalStateException.class, () -> healthyStream.forEach(v -> {
+                            throw new IllegalStateException("biz failure");
+                        }));
+                    }
+                    assertTrue(handler.errors.isEmpty(), "流下游业务异常不应被 Observation 误记为数据库失败");
+                    assertEquals(1, handler.stopped.size());
                 });
 
         // joya.observation.enabled=false 退让验证
@@ -508,5 +561,334 @@ class JoyaPrimaryOrmStarterIntegrationTest {
         assertEquals(0, listener.activeObservationCount(),
                 "遗弃未关闭的流上下文被 GC 回收后，活跃 Observation 条目应自动驱逐且不泄漏");
         assertEquals(1, handler.stopped.size(), "自动驱逐残留条目时应同步停止 Observation");
+    }
+
+    // ===== 补丁 1：数据库初始化时序（@DependsOnDatabaseInitialization + Detector） =====
+
+    @Configuration(proxyBeanMethods = false)
+    static class EarlyPostConstructDatabaseInitConfig {
+        @Bean
+        @Primary
+        JoyaClient primaryCustomOrRegistryProbe(JoyaClientRegistry registry) {
+            return registry.primary();
+        }
+
+        @Bean
+        @Qualifier("customStandaloneClient")
+        JoyaClient customStandaloneClient(DataSource dataSource) {
+            return JoyaClient.create(dataSource);
+        }
+
+        @Bean
+        EarlyInitCheckBean earlyInitCheckBean(
+                JoyaClient primaryClient,
+                @Qualifier("customStandaloneClient") JoyaClient customClient) {
+            return new EarlyInitCheckBean(primaryClient, customClient);
+        }
+    }
+
+    static class EarlyInitCheckBean {
+        private final JoyaClient primaryClient;
+        private final JoyaClient customClient;
+        String primaryLabel;
+        String customLabel;
+
+        EarlyInitCheckBean(JoyaClient primaryClient, JoyaClient customClient) {
+            this.primaryClient = primaryClient;
+            this.customClient = customClient;
+        }
+
+        @PostConstruct
+        void verifyTablesAlreadyInitialized() {
+            this.primaryLabel = primaryClient.sql("SELECT label FROM boot_init_check WHERE id = 1")
+                    .value(String.class)
+                    .orElse(null);
+            this.customLabel = customClient.sql("SELECT label FROM boot_init_check WHERE id = 1")
+                    .value(String.class)
+                    .orElse(null);
+        }
+    }
+
+    @Test
+    void postConstructQuery_waitsForSqlInitialization_forBothAutoConfiguredAndCustomJoyaClients() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        DataSourceAutoConfiguration.class,
+                        SqlInitializationAutoConfiguration.class,
+                        JoyaAutoConfiguration.class))
+                .withUserConfiguration(EarlyPostConstructDatabaseInitConfig.class)
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:h2:mem:init_order_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "spring.datasource.username=sa",
+                        "spring.sql.init.schema-locations=classpath:sql-init/schema.sql")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    EarlyInitCheckBean checker = ctx.getBean(EarlyInitCheckBean.class);
+                    assertEquals("initialized", checker.primaryLabel);
+                    assertEquals("initialized", checker.customLabel);
+                });
+    }
+
+    // ===== 补丁 3：TransactionManagerCustomizers + 消除 Split-Brain + ReactiveTM 隔离 + 无 Micrometer 启动 =====
+
+    @Configuration(proxyBeanMethods = false)
+    static class LateExternalTxManagerRegistrarConfig {
+        @Bean
+        static BeanDefinitionRegistryPostProcessor lateExternalTxManagerRegistrar() {
+            return new BeanDefinitionRegistryPostProcessor() {
+                @Override
+                public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry registry) throws BeansException {
+                    RootBeanDefinition bd = new RootBeanDefinition(NoopPlatformTransactionManager.class);
+                    registry.registerBeanDefinition("lateExternalPlatformTxManager", bd);
+                }
+
+                @Override
+                public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) throws BeansException {
+                }
+            };
+        }
+    }
+
+    static class NoopPlatformTransactionManager implements PlatformTransactionManager {
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) throws TransactionException {
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus status) throws TransactionException {
+        }
+
+        @Override
+        public void rollback(TransactionStatus status) throws TransactionException {
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class NonPlatformTxManagerConfig {
+        @Bean
+        TransactionManager nonPlatformTransactionManager() {
+            return new TransactionManager() {
+            };
+        }
+    }
+
+    @Test
+    void selfManagedTransactionManagers_applyCustomizers_andAvoidSplitBrainAndReactiveInterference() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+
+        // 1. spring.transaction.default-timeout 自动下沉到自建主库与自建副库暴露的 JoyaManagedTransactionManager
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        JoyaAutoConfiguration.class,
+                        TransactionManagerCustomizationAutoConfiguration.class,
+                        TransactionAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.transaction.default-timeout=42",
+                        "joya.primary.use-spring=false",
+                        "joya.primary.url=jdbc:h2:mem:cust_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.primary.username=sa",
+                        "joya.datasources[0].name=order",
+                        "joya.datasources[0].url=jdbc:h2:mem:cust_order_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.datasources[0].username=sa",
+                        "joya.datasources[0].expose-transaction-manager=true")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    JoyaManagedTransactionManager primaryTm =
+                            ctx.getBean("transactionManager", JoyaManagedTransactionManager.class);
+                    JoyaManagedTransactionManager orderTm =
+                            ctx.getBean("orderTransactionManager", JoyaManagedTransactionManager.class);
+                    assertEquals(42, primaryTm.getDefaultTimeout());
+                    assertEquals(42, orderTm.getDefaultTimeout());
+                });
+
+        // 2. 后置 BeanDefinitionRegistryPostProcessor 晚注册外部 TM 时，不再触发 Split-Brain IllegalArgumentException
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        JoyaAutoConfiguration.class,
+                        TransactionAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class))
+                .withUserConfiguration(LateExternalTxManagerRegistrarConfig.class)
+                .withPropertyValues(
+                        "joya.primary.use-spring=false",
+                        "joya.primary.url=jdbc:h2:mem:split_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.primary.username=sa")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    JoyaClientRegistry registry = ctx.getBean(JoyaClientRegistry.class);
+                    assertNotNull(registry.primaryTransactionManager());
+                });
+
+        // 3. 容器仅存在非 PlatformTransactionManager（如 ReactiveTransactionManager）时，自建主库仍正常暴露主 JDBC PlatformTransactionManager
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        JoyaAutoConfiguration.class,
+                        TransactionAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class))
+                .withUserConfiguration(NonPlatformTxManagerConfig.class, PrimaryTxServiceConfig.class)
+                .withPropertyValues(
+                        "joya.primary.use-spring=false",
+                        "joya.primary.url=jdbc:h2:mem:reactive_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.primary.username=sa")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    assertNotNull(ctx.getBean("transactionManager", JoyaManagedTransactionManager.class));
+                });
+
+        // 4. 缺失 micrometer-core 时，主配置与 Actuator 自动配置均正常退让且不抛 NoClassDefFoundError
+        new ApplicationContextRunner()
+                .withClassLoader(new FilteredClassLoader(MeterRegistry.class))
+                .withConfiguration(AutoConfigurations.of(
+                        DataSourceAutoConfiguration.class,
+                        DataSourceTransactionManagerAutoConfiguration.class,
+                        JoyaAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class,
+                        JoyaActuatorAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:h2:mem:nometer_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "spring.datasource.username=sa",
+                        "joya.datasources[0].name=order",
+                        "joya.datasources[0].url=jdbc:h2:mem:nometer_order_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.datasources[0].username=sa")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    assertNotNull(ctx.getBean(JoyaClient.class));
+                    assertNotNull(ctx.getBean("order", JoyaClient.class));
+                });
+    }
+
+    // ===== 补丁 4：@Lazy Mapper @PreDestroy 在 JoyaClientRegistry 关闭前安全执行 =====
+
+    @Configuration(proxyBeanMethods = false)
+    @JoyaMapperScan(basePackageClasses = OrderRecordMapper.class, client = "order")
+    static class LazyMapperShutdownConfig {
+        @Bean
+        LazyShutdownService lazyShutdownService(@Lazy OrderRecordMapper orderMapper) {
+            return new LazyShutdownService(orderMapper);
+        }
+    }
+
+    static class LazyShutdownService {
+        private final OrderRecordMapper orderMapper;
+        final AtomicBoolean preDestroySucceeded = new AtomicBoolean();
+        final AtomicReference<Throwable> preDestroyError = new AtomicReference<>();
+
+        LazyShutdownService(OrderRecordMapper orderMapper) {
+            this.orderMapper = orderMapper;
+        }
+
+        long warmUp() {
+            return orderMapper.count();
+        }
+
+        @PreDestroy
+        void flushOnShutdown() {
+            try {
+                OrderRecord rec = new OrderRecord();
+                rec.setId(9001L);
+                rec.setOrderNo("SHUTDOWN-9001");
+                rec.setAmount(1);
+                orderMapper.insert(rec);
+                preDestroySucceeded.set(orderMapper.count() >= 1L);
+            } catch (Throwable t) {
+                preDestroyError.set(t);
+            }
+        }
+    }
+
+    @Test
+    void lazyInjectedMapper_preDestroyExecutesBeforeRegistryClosesManagedPool() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        DataSourceAutoConfiguration.class,
+                        DataSourceTransactionManagerAutoConfiguration.class,
+                        JoyaAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class))
+                .withUserConfiguration(LazyMapperShutdownConfig.class)
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:h2:mem:lazy_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "spring.datasource.username=sa",
+                        "joya.datasources[0].name=order",
+                        "joya.datasources[0].url=jdbc:h2:mem:lazy_order_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.datasources[0].username=sa")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    JoyaClient orderClient = ctx.getBean("order", JoyaClient.class);
+                    orderClient.sql("CREATE TABLE t_order_record (id BIGINT PRIMARY KEY, order_no VARCHAR(64), amount INT)")
+                            .update();
+                    LazyShutdownService svc = ctx.getBean(LazyShutdownService.class);
+                    assertEquals(0L, svc.warmUp());
+                    ctx.close();
+                    assertNull(svc.preDestroyError.get(),
+                            () -> "停机阶段 @PreDestroy 访问 Mapper 不得因连接池提前关闭而失败: " + svc.preDestroyError.get());
+                    assertTrue(svc.preDestroySucceeded.get(),
+                            "@PreDestroy 必须在 JoyaClientRegistry 关闭自建 Hikari 连接池之前成功写库");
+                });
+    }
+
+    @Test
+    void sidecarHealthCheckFlag_excludesDisabledSidecarFromHealthContributorWhileKeepingHikariMetrics() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+
+        // 1. order(默认 health-check=true) + archive(health-check=false) -> 仅 order 纳入健康检查，但两者均采集 Hikari 指标
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        DataSourceAutoConfiguration.class,
+                        DataSourceTransactionManagerAutoConfiguration.class,
+                        JoyaAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class,
+                        JoyaActuatorAutoConfiguration.class))
+                .withUserConfiguration(MetricsConfig.class)
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:h2:mem:hc_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "spring.datasource.username=sa",
+                        "joya.datasources[0].name=order",
+                        "joya.datasources[0].url=jdbc:h2:mem:hc_order_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.datasources[0].username=sa",
+                        "joya.datasources[1].name=archive",
+                        "joya.datasources[1].url=jdbc:h2:mem:hc_archive_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.datasources[1].username=sa",
+                        "joya.datasources[1].health-check=false")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    HealthContributor contributor = ctx.getBean("joyaHealthContributor", HealthContributor.class);
+                    CompositeHealthContributor composite = (CompositeHealthContributor) contributor;
+                    assertNotNull(composite.getContributor("order"));
+                    assertNull(composite.getContributor("archive"),
+                            "health-check=false 的旁路库不应纳入 joyaHealthContributor");
+
+                    ctx.getBean("order", JoyaClient.class).sql("SELECT 1").value(Integer.class);
+                    ctx.getBean("archive", JoyaClient.class).sql("SELECT 1").value(Integer.class);
+                    MeterRegistry meterRegistry = ctx.getBean(MeterRegistry.class);
+                    assertNotNull(meterRegistry.find("hikaricp.connections").tag("pool", "joya-order").gauge());
+                    assertNotNull(meterRegistry.find("hikaricp.connections").tag("pool", "joya-archive").gauge(),
+                            "关闭 health-check 不应影响 Hikari Micrometer 指标采集");
+                });
+
+        // 2. 全部自建旁路库均关闭 health-check 时，joyaHealthContributor 返回 UP 且 sidecarDataSources=0
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(
+                        DataSourceAutoConfiguration.class,
+                        DataSourceTransactionManagerAutoConfiguration.class,
+                        JoyaAutoConfiguration.class,
+                        JoyaNamedClientsAutoConfiguration.class,
+                        JoyaActuatorAutoConfiguration.class))
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:h2:mem:hc_all_off_main_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "spring.datasource.username=sa",
+                        "joya.datasources[0].name=archive",
+                        "joya.datasources[0].url=jdbc:h2:mem:hc_all_off_side_" + suffix + ";MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "joya.datasources[0].username=sa",
+                        "joya.datasources[0].health-check=false")
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure(), () -> "startup failed: " + ctx.getStartupFailure());
+                    HealthIndicator indicator = ctx.getBean("joyaHealthContributor", HealthIndicator.class);
+                    var health = indicator.health();
+                    assertEquals(Status.UP, health.getStatus());
+                    assertEquals(0, health.getDetails().get("sidecarDataSources"));
+                });
     }
 }

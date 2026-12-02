@@ -88,8 +88,10 @@ core/
 │   │   └── DataSourceConnectionProvider.java  池化自动提交连接提供者
 │   ├── executor/                       执行端口与默认 JDBC 适配器
 │   │   ├── ExecutionOptions.java       执行期配置（超时 / 批大小）
-│   │   ├── Executor.java               SQL 执行端口（query / queryList / queryStream / update / batchExecute / batchExecuteExact）与 Executor.Factory（可替换接缝，bind 事务视图时按新连接来源重建）
-│   │   ├── JdbcExecutor.java           默认实现（借连接 → 执行 → 还连接；forResultSet 单次元数据解析与流式早释放；batchExecuteExact 单连接复用 PS 逐行返回精确行计数供 @Version 乐观锁使用）
+│   │   ├── Executor.java               SQL 执行端口（query / queryList / openCursor / update / batchExecute / batchExecuteExact）与 Executor.Factory（可替换接缝，bind 事务视图时按新连接来源重建）
+│   │   ├── RowCursor.java              Pull 游标端口（advance / current / close），将游标推进映射与 Stream 消费物理隔离
+│   │   ├── ResultSetCursor.java        默认 JDBC ResultSet Pull 游标实现（惰性绑定行映射与幂等资源释放）
+│   │   ├── JdbcExecutor.java           默认实现（借连接 → 执行 → 还连接；forResultSet 单次元数据解析；batchExecuteExact 单连接复用 PS 逐行返回精确行计数供 @Version 乐观锁使用）
 │   │   ├── RowMapper.java              行映射端口（支持 throws SQLException 统一纳入异常翻译器与 forResultSet 热路径预绑定）
 │   │   ├── RowMapperFactory.java       结果类型 → 行映射器解析端口
 │   │   ├── ResultType.java             结果类型分类（SCALAR/BEAN/RECORD/MAP/UNSUPPORTED）

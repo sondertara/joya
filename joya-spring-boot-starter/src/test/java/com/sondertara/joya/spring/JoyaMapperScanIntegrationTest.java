@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.BeanFactoryAnnotationUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
@@ -304,6 +305,10 @@ class JoyaMapperScanIntegrationTest {
                             "BeanFactoryPostProcessor 阶段必须无需实例化即可识别 UserAccountMapper 类型");
                     assertFalse(registryAlreadyCreated.get(),
                             "类型匹配阶段绝不能提前实例化 joyaClientRegistry 或底层连接池");
+                    BeanDefinition mapperBd = ctx.getBeanFactory().getBeanDefinition("userAccountMapper");
+                    assertEquals("joyaClient", mapperBd.getFactoryBeanName(),
+                            "扫描注册的 Mapper 应优先采用 Spring 原生声明式 factoryBeanName");
+                    assertEquals("mapper", mapperBd.getFactoryMethodName());
                 });
     }
 
@@ -359,6 +364,9 @@ class JoyaMapperScanIntegrationTest {
                             "CREATE TABLE t_user_account (id BIGINT PRIMARY KEY, user_name VARCHAR(64), age INT);");
                     unqualified.insert(user(7L, "Standalone", 30));
                     assertEquals("Standalone", unqualified.findById(7L).orElseThrow().getUserName());
+                    BeanDefinition mapperBd = ctx.getBeanFactory().getBeanDefinition("userAccountMapper");
+                    assertEquals("manualJoyaClient", mapperBd.getFactoryBeanName());
+                    assertEquals("mapper", mapperBd.getFactoryMethodName());
                 });
     }
 }

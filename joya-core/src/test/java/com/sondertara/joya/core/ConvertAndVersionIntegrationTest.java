@@ -720,10 +720,10 @@ class ConvertAndVersionIntegrationTest {
                 }
 
                 @Override
-                public <T> java.util.stream.Stream<T> queryStream(
+                public <T> com.sondertara.joya.core.kernel.executor.RowCursor<T> openCursor(
                         com.sondertara.joya.core.kernel.statement.SqlStatement s,
                         com.sondertara.joya.core.kernel.executor.RowMapper<T> m) {
-                    return delegate.queryStream(s, m);
+                    return delegate.openCursor(s, m);
                 }
 
                 @Override

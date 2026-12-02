@@ -10,7 +10,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.Reader;
 import java.util.List;
-import java.util.stream.Stream;
 
 /**
  * SQL 执行端口（端口适配器模式）。
@@ -34,16 +33,15 @@ public interface Executor {
     <T> List<T> queryList(SqlStatement statement, RowMapper<T> mapper);
 
     /**
-     * 流式查询。返回的 {@link Stream} 必须在 {@code try-with-resources} 中使用，
-     * 关闭时才归还连接，避免连接泄漏。
+     * 打开流式 Pull 游标。返回的 {@link RowCursor} 必须在消费结束或异常时通过 {@link RowCursor#close()} 释放连接。
      */
-    <T> Stream<T> queryStream(SqlStatement statement, RowMapper<T> mapper);
+    <T> RowCursor<T> openCursor(SqlStatement statement, RowMapper<T> mapper);
 
     /**
-     * 按指定方言游标 {@code fetchSize} 执行流式查询。
+     * 按指定方言游标 {@code fetchSize} 打开流式 Pull 游标。
      */
-    default <T> Stream<T> queryStream(SqlStatement statement, RowMapper<T> mapper, int fetchSize) {
-        return queryStream(statement, mapper);
+    default <T> RowCursor<T> openCursor(SqlStatement statement, RowMapper<T> mapper, int fetchSize) {
+        return openCursor(statement, mapper);
     }
 
     int update(SqlStatement statement);

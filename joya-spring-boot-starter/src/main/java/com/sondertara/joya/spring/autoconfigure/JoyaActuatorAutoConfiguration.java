@@ -58,7 +58,7 @@ public class JoyaActuatorAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean(name = "joyaHealthContributor")
         public HealthContributor joyaHealthContributor(JoyaClientRegistry registry) {
-            Map<String, DataSource> sidecars = registry.sidecarDataSources();
+            Map<String, DataSource> sidecars = registry.healthCheckDataSources();
             if (sidecars.isEmpty()) {
                 return (HealthIndicator) () -> Health.up()
                         .withDetail("clients", registry.names())
@@ -105,7 +105,7 @@ public class JoyaActuatorAutoConfiguration {
                 try {
                     hikari.setMetricsTrackerFactory(factory);
                 } catch (IllegalStateException ex) {
-                    log.debug("Unable to bind Micrometer metrics onto already-sealed HikariDataSource '{}': {}",
+                    log.warn("Unable to bind Micrometer metrics onto HikariDataSource '{}': {}",
                             entry.getKey(), ex.getMessage());
                 }
             }

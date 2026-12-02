@@ -8,6 +8,8 @@ import com.sondertara.joya.core.kernel.dialect.Dialect;
 import com.sondertara.joya.core.kernel.dialect.DialectStrategy;
 import com.sondertara.joya.core.kernel.interceptor.SqlRewriteContext;
 import com.sondertara.joya.core.kernel.interceptor.SqlRewriter;
+import com.sondertara.joya.core.kernel.executor.RowCursor;
+import com.sondertara.joya.core.kernel.observe.ExecutionObserver;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionContext;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionListener;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionResult;
@@ -16,6 +18,7 @@ import com.sondertara.joya.core.kernel.statement.ParameterSource;
 import com.sondertara.joya.core.kernel.statement.SqlNode;
 import com.sondertara.joya.core.kernel.statement.SqlNodeTransformer;
 import com.sondertara.joya.core.kernel.statement.SqlNodes;
+import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.support.LoggingOutputStream;
 import com.sondertara.joya.core.naming.NamingPolicy;
 import com.sondertara.joya.core.query.dsl.Exprs;
@@ -803,5 +806,145 @@ class ReviewHardeningRegressionTest {
                     }
                     return null;
                 });
+    }
+
+    @Test
+    void observeStream_reportsCursorOrMappingErrorsOnce_andIgnoresDownstreamConsumerErrors() {
+        AtomicInteger onErrorCount = new AtomicInteger();
+        AtomicInteger onStreamClosedCount = new AtomicInteger();
+        List<Throwable> capturedErrors = new ArrayList<>();
+        ExecutionObserver observer = new ExecutionObserver(List.of(new SqlExecutionListener() {
+            @Override
+            public void onError(SqlExecutionContext ctx, Throwable error, long elapsedNanos) {
+                onErrorCount.incrementAndGet();
+                capturedErrors.add(error);
+            }
+
+            @Override
+            public void onStreamClosed(SqlExecutionContext ctx) {
+                onStreamClosedCount.incrementAndGet();
+            }
+        }));
+        SqlStatement stmt = SqlStatement.select("SELECT id FROM rh_item");
+
+        // 1. 底层游标/映射在消费阶段抛错 -> 恰好回调 1 次 onError 与 1 次 onStreamClosed（同时覆盖 forEachRemaining 与 tryAdvance）
+        AtomicBoolean closedCursor1 = new AtomicBoolean();
+        RowCursor<String> failingForEachCursor = new RowCursor<>() {
+            @Override
+            public boolean advance() {
+                throw new DbException("mid-stream cursor failure");
+            }
+
+            @Override
+            public String current() {
+                return null;
+            }
+
+            @Override
+            public void close() {
+                closedCursor1.set(true);
+            }
+        };
+        try (Stream<String> observed = observer.observeStream(stmt, () -> failingForEachCursor)) {
+            DbException thrown = assertThrows(DbException.class, () -> observed.forEach(s -> {
+            }));
+            assertEquals("mid-stream cursor failure", thrown.getMessage());
+        }
+        assertEquals(1, onErrorCount.get());
+        assertEquals(1, onStreamClosedCount.get());
+        assertEquals("mid-stream cursor failure", capturedErrors.get(0).getMessage());
+        assertTrue(closedCursor1.get());
+
+        // 1b. tryAdvance 路径（如 findFirst / iterator）同样在游标抛错时准确回调 1 次 onError
+        onErrorCount.set(0);
+        onStreamClosedCount.set(0);
+        capturedErrors.clear();
+        AtomicBoolean closedCursor1b = new AtomicBoolean();
+        RowCursor<String> failingTryAdvanceCursor = new RowCursor<>() {
+            @Override
+            public boolean advance() {
+                throw new DbException("tryAdvance failure");
+            }
+
+            @Override
+            public String current() {
+                return null;
+            }
+
+            @Override
+            public void close() {
+                closedCursor1b.set(true);
+            }
+        };
+        try (Stream<String> observed = observer.observeStream(stmt, () -> failingTryAdvanceCursor)) {
+            assertThrows(DbException.class, observed::findFirst);
+        }
+        assertEquals(1, onErrorCount.get());
+        assertEquals(1, onStreamClosedCount.get());
+        assertEquals("tryAdvance failure", capturedErrors.get(0).getMessage());
+        assertTrue(closedCursor1b.get());
+
+        // 2. 下游消费端自身抛出业务异常 -> 绝不误报 onError，仍触发 1 次 onStreamClosed 并即时释放游标
+        onErrorCount.set(0);
+        onStreamClosedCount.set(0);
+        capturedErrors.clear();
+        AtomicBoolean closedCursor2 = new AtomicBoolean();
+        RowCursor<String> healthyCursor = new RowCursor<>() {
+            private final String[] rows = {"row1", "row2"};
+            private int idx = -1;
+
+            @Override
+            public boolean advance() {
+                return ++idx < rows.length;
+            }
+
+            @Override
+            public String current() {
+                return rows[idx];
+            }
+
+            @Override
+            public void close() {
+                closedCursor2.set(true);
+            }
+        };
+        try (Stream<String> observed = observer.observeStream(stmt, () -> healthyCursor)) {
+            IllegalStateException bizErr = assertThrows(IllegalStateException.class,
+                    () -> observed.forEach(item -> {
+                        throw new IllegalStateException("downstream business error");
+                    }));
+            assertEquals("downstream business error", bizErr.getMessage());
+        }
+        assertEquals(0, onErrorCount.get(), "下游业务异常不应触发 SQL onError");
+        assertEquals(1, onStreamClosedCount.get());
+        assertTrue(closedCursor2.get());
+
+        // 3. 事务逃逸流：在 tx 提交触发 onStreamClosed 后再次误读逃逸流，绝不倒置补发 onError
+        onErrorCount.set(0);
+        onStreamClosedCount.set(0);
+        capturedErrors.clear();
+        JoyaClient txClient = JoyaClient.builder(dataSource)
+                .executionListener(new SqlExecutionListener() {
+                    @Override
+                    public void onError(SqlExecutionContext ctx, Throwable error, long elapsedNanos) {
+                        onErrorCount.incrementAndGet();
+                    }
+
+                    @Override
+                    public void onStreamClosed(SqlExecutionContext ctx) {
+                        onStreamClosedCount.incrementAndGet();
+                    }
+                })
+                .build();
+        @SuppressWarnings("unchecked")
+        final Stream<RhItem>[] escaped = new Stream[1];
+        txClient.tx(tx -> {
+            escaped[0] = tx.from(RhItem.class).stream();
+        });
+        assertEquals(1, onStreamClosedCount.get());
+        assertEquals(0, onErrorCount.get());
+        assertThrows(com.sondertara.joya.core.tx.TxException.class, () -> escaped[0].forEach(it -> {
+        }));
+        assertEquals(0, onErrorCount.get(), "流已关闭后再次读取逃逸流不应倒置触发 SQL onError");
     }
 }

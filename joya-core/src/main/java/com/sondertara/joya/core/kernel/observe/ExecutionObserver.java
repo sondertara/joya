@@ -1,5 +1,6 @@
 package com.sondertara.joya.core.kernel.observe;
 
+import com.sondertara.joya.core.kernel.executor.RowCursor;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.support.Ordered;
 import org.jspecify.annotations.Nullable;
@@ -7,9 +8,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.Spliterator;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * 执行观测编排器：把 {@link SqlExecutionListener} 的 before / after / onError / onStreamClosed 回调
@@ -64,24 +70,38 @@ public final class ExecutionObserver {
     }
 
     /**
-     * 流式执行观测包装：before → 执行 → after/onError，流关闭时触发 onStreamClosed。监听器为空时零额外开销。
+     * 基于 Pull {@link RowCursor} 的单层流式观测装配：
+     * <ul>
+     *   <li>仅构建唯一一层 {@link Stream} 与唯一 {@code closeRegistrar} 关闭钩子；</li>
+     *   <li>将“游标推进与行映射”与“下游消费”物理分离，零每行 Lambda 分配且绝不把业务消费异常误报为 {@code onError}；</li>
+     *   <li>单调终态控制：流关闭（{@code onStreamClosed}）后不会再倒置补发 {@code onError}。</li>
+     * </ul>
      */
-    public <T> Stream<T> observeStream(SqlStatement statement, Supplier<Stream<T>> action) {
-        return observeStream(statement, null, action, Stream::onClose);
+    public <T> Stream<T> observeStream(SqlStatement statement, Supplier<RowCursor<T>> cursorSupplier) {
+        return observeStream(statement, null, cursorSupplier, true, Stream::onClose);
     }
 
     public <T> Stream<T> observeStream(SqlStatement statement,
                                        SqlExecutionContext.@Nullable PaginationView page,
-                                       Supplier<Stream<T>> action) {
-        return observeStream(statement, page, action, Stream::onClose);
+                                       Supplier<RowCursor<T>> cursorSupplier) {
+        return observeStream(statement, page, cursorSupplier, true, Stream::onClose);
     }
 
     public <T> Stream<T> observeStream(SqlStatement statement,
                                        SqlExecutionContext.@Nullable PaginationView page,
-                                       Supplier<Stream<T>> action,
+                                       Supplier<RowCursor<T>> cursorSupplier,
+                                       boolean eagerRelease,
                                        StreamCloseRegistrar closeRegistrar) {
         if (listeners.isEmpty()) {
-            return action.get();
+            RowCursor<T> cursor = cursorSupplier.get();
+            try {
+                Stream<T> stream = StreamSupport.stream(
+                        new CursorSpliterator<>(cursor, null, eagerRelease ? cursor::close : null), false);
+                return closeRegistrar.register(stream, cursor::close);
+            } catch (Throwable postError) {
+                closeCursorQuietly(cursor, postError);
+                throw postError;
+            }
         }
         List<SqlExecutionListener> active = orderedListeners();
         SqlExecutionContext ctx = new SqlExecutionContext(statement, false, -1, clientName, page, true);
@@ -89,9 +109,9 @@ public final class ExecutionObserver {
             runListenerQuietly(() -> listener.beforeExecute(ctx), "beforeExecute");
         }
         long start = System.nanoTime();
-        final Stream<T> stream;
+        final RowCursor<T> cursor;
         try {
-            stream = action.get();
+            cursor = cursorSupplier.get();
         } catch (Throwable error) {
             long elapsedNanos = System.nanoTime() - start;
             for (SqlExecutionListener listener : active) {
@@ -105,22 +125,43 @@ public final class ExecutionObserver {
             for (SqlExecutionListener listener : active) {
                 runListenerQuietly(() -> listener.afterExecute(ctx, summary), "afterExecute");
             }
-            java.util.concurrent.atomic.AtomicBoolean closeNotified = new java.util.concurrent.atomic.AtomicBoolean();
-            Runnable notifyClosed = () -> {
-                if (closeNotified.compareAndSet(false, true)) {
+            AtomicBoolean closed = new AtomicBoolean();
+            AtomicBoolean errorNotified = new AtomicBoolean();
+            Consumer<Throwable> notifyError = error -> {
+                if (!closed.get() && errorNotified.compareAndSet(false, true)) {
+                    long elapsedNanos = System.nanoTime() - start;
                     for (SqlExecutionListener listener : active) {
-                        runListenerQuietly(() -> listener.onStreamClosed(ctx), "onStreamClosed");
+                        runListenerQuietly(() -> listener.onError(ctx, error, elapsedNanos), "onError");
                     }
                 }
             };
-            return closeRegistrar.register(stream, notifyClosed);
+            Runnable closeAll = () -> {
+                if (closed.compareAndSet(false, true)) {
+                    try {
+                        cursor.close();
+                    } finally {
+                        for (SqlExecutionListener listener : active) {
+                            runListenerQuietly(() -> listener.onStreamClosed(ctx), "onStreamClosed");
+                        }
+                    }
+                }
+            };
+            Stream<T> stream = StreamSupport.stream(
+                    new CursorSpliterator<>(cursor, notifyError, eagerRelease ? cursor::close : null), false);
+            return closeRegistrar.register(stream, closeAll);
         } catch (Throwable postError) {
-            try {
-                stream.close();
-            } catch (Throwable closeErr) {
-                postError.addSuppressed(closeErr);
-            }
+            closeCursorQuietly(cursor, postError);
             throw postError;
+        }
+    }
+
+    private static void closeCursorQuietly(RowCursor<?> cursor, Throwable primary) {
+        try {
+            cursor.close();
+        } catch (Throwable closeErr) {
+            if (closeErr != primary) {
+                primary.addSuppressed(closeErr);
+            }
         }
     }
 
@@ -182,6 +223,113 @@ public final class ExecutionObserver {
             action.run();
         } catch (RuntimeException e) {
             log.warn("SqlExecutionListener {} failed; execution is not affected", phase, e);
+        }
+    }
+
+    /**
+     * 基于 Pull {@link RowCursor} 的单一 {@link Spliterator}：
+     * 将游标推进/映射阶段与下游消费阶段物理隔离，零每行 Lambda 分配，并在非事务模式下于耗尽或异常时即时释放资源。
+     */
+    private static final class CursorSpliterator<T> implements Spliterator<T> {
+        private final RowCursor<T> cursor;
+        private final @Nullable Consumer<Throwable> errorReporter;
+        private final @Nullable Runnable eagerClose;
+
+        private CursorSpliterator(RowCursor<T> cursor,
+                                  @Nullable Consumer<Throwable> errorReporter,
+                                  @Nullable Runnable eagerClose) {
+            this.cursor = cursor;
+            this.errorReporter = errorReporter;
+            this.eagerClose = eagerClose;
+        }
+
+        @Override
+        public boolean tryAdvance(Consumer<? super T> action) {
+            Objects.requireNonNull(action);
+            final T row;
+            try {
+                if (!cursor.advance()) {
+                    closeQuietly(eagerClose, null);
+                    return false;
+                }
+                row = cursor.current();
+            } catch (Throwable dbError) {
+                if (errorReporter != null) {
+                    errorReporter.accept(dbError);
+                }
+                closeQuietly(eagerClose, dbError);
+                throw dbError;
+            }
+            try {
+                action.accept(row);
+                return true;
+            } catch (Throwable bizError) {
+                closeQuietly(eagerClose, bizError);
+                throw bizError;
+            }
+        }
+
+        @Override
+        public void forEachRemaining(Consumer<? super T> action) {
+            Objects.requireNonNull(action);
+            while (true) {
+                final T row;
+                try {
+                    if (!cursor.advance()) {
+                        closeQuietly(eagerClose, null);
+                        return;
+                    }
+                    row = cursor.current();
+                } catch (Throwable dbError) {
+                    if (errorReporter != null) {
+                        errorReporter.accept(dbError);
+                    }
+                    closeQuietly(eagerClose, dbError);
+                    throw dbError;
+                }
+                try {
+                    action.accept(row);
+                } catch (Throwable bizError) {
+                    closeQuietly(eagerClose, bizError);
+                    throw bizError;
+                }
+            }
+        }
+
+        @Override
+        public @Nullable Spliterator<T> trySplit() {
+            return null;
+        }
+
+        @Override
+        public long estimateSize() {
+            return Long.MAX_VALUE;
+        }
+
+        @Override
+        public int characteristics() {
+            return Spliterator.ORDERED;
+        }
+
+        private static void closeQuietly(@Nullable Runnable closeAction, @Nullable Throwable primary) {
+            if (closeAction == null) {
+                return;
+            }
+            try {
+                closeAction.run();
+            } catch (Throwable closeErr) {
+                if (primary != null) {
+                    if (closeErr != primary) {
+                        primary.addSuppressed(closeErr);
+                    }
+                } else if (closeErr instanceof RuntimeException re) {
+                    throw re;
+                } else if (closeErr instanceof Error err) {
+                    throw err;
+                } else {
+                    throw new RuntimeException(closeErr);
+                }
+            }
         }
     }
 }

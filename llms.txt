@@ -2,8 +2,8 @@
 
 > Lightweight ORM, type-safe fluent SQL DSL, and explicit value-based transaction engine for modern Java (JDK 17+ / Spring Boot 3). Zero `ThreadLocal` transaction context; no Hibernate or Spring Data JPA required.
 
-- Maven Central (Spring Boot 3): `com.sondertara.joya:joya-spring-boot-starter:1.2.0` (includes `spring-boot-starter-jdbc` and `jakarta.persistence-api`)
-- Maven Central (Pure Java): `com.sondertara.joya:joya-core:1.2.0`
+- Maven Central (Spring Boot 3): `com.sondertara.joya:joya-spring-boot-starter:1.2.1` (includes `spring-boot-starter-jdbc` and `jakarta.persistence-api`)
+- Maven Central (Pure Java): `com.sondertara.joya:joya-core:1.2.1`
 - Package root: `com.sondertara.joya.core`
 - Bundled in JARs at: `META-INF/joya/llms.txt` (both main JAR and `-sources.jar`)
 

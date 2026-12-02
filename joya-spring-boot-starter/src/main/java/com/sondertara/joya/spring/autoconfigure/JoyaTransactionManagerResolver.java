@@ -9,12 +9,14 @@ import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.ResourceTransactionManager;
 
 import javax.sql.DataSource;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * 主库 Spring 事务管理器解析：精确匹配优先、歧义失败、JPA 只读校验（绝不改写用户 Bean）。
@@ -81,11 +83,17 @@ final class JoyaTransactionManagerResolver {
      */
     static PlatformTransactionManager resolve(DataSource primaryDataSource,
                                               ObjectProvider<PlatformTransactionManager> txManagerProvider) {
-        return resolve(primaryDataSource, txManagerProvider.orderedStream().toList());
+        return resolve(primaryDataSource, txManagerProvider.orderedStream().toList(), true);
     }
 
     static PlatformTransactionManager resolve(DataSource primaryDataSource,
                                               List<PlatformTransactionManager> managers) {
+        return resolve(primaryDataSource, managers, true);
+    }
+
+    static PlatformTransactionManager resolve(DataSource primaryDataSource,
+                                              List<PlatformTransactionManager> managers,
+                                              boolean strict) {
         if (managers == null || managers.isEmpty()) {
             log.info("No Spring PlatformTransactionManager found; Joya uses its plain JDBC transaction engine "
                     + "and @Transactional connection sharing is disabled.");
@@ -104,6 +112,32 @@ final class JoyaTransactionManagerResolver {
                                 + "or a JpaTransactionManager with setDataSource(...) instead of "
                                 + tm.getClass().getName());
             }
+        }
+
+        List<PlatformTransactionManager> mismatchedRelational = new ArrayList<>();
+        for (PlatformTransactionManager tm : managers) {
+            if (isRelationalTransactionManager(tm)) {
+                mismatchedRelational.add(tm);
+            }
+        }
+        if (strict && !mismatchedRelational.isEmpty()) {
+            String details = mismatchedRelational.stream()
+                    .map(tm -> JpaTransactionManagerSupport.isJpa(tm)
+                            ? tm.getClass().getName() + " (unbound or bound to a different DataSource)"
+                            : tm.getClass().getName() + " (bound to a different DataSource/proxy)")
+                    .collect(Collectors.joining(", "));
+            throw new IllegalStateException(
+                    "Strict transaction binding failed for primary DataSource (" + primaryDataSource
+                            + "): found relational Spring transaction manager(s) [" + details
+                            + "] that do not match the primary DataSource bean, which would silently disable "
+                            + "@Transactional connection sharing. Fix options: "
+                            + "(1) bind the transaction manager to the exact primary DataSource bean "
+                            + "(or call setDataSource(primaryDataSource) on JpaTransactionManager); "
+                            + "(2) explicitly specify 'joya.primary.transaction-manager-bean'; or "
+                            + "(3) set 'joya.primary.strict-transaction-binding=false' if Joya should run "
+                            + "independently with its plain JDBC engine.");
+        }
+        for (PlatformTransactionManager tm : managers) {
             if (JpaTransactionManagerSupport.isJpa(tm)) {
                 log.warn("Found JpaTransactionManager [{}] without a DataSource bound to the primary DataSource; "
                                 + "Joya will not share @Transactional connections with it. Configure it with "
@@ -117,6 +151,13 @@ final class JoyaTransactionManagerResolver {
             }
         }
         return null;
+    }
+
+    private static boolean isRelationalTransactionManager(PlatformTransactionManager tm) {
+        if (JpaTransactionManagerSupport.isJpa(tm) || tm instanceof DataSourceTransactionManager) {
+            return true;
+        }
+        return tm instanceof ResourceTransactionManager rtm && rtm.getResourceFactory() instanceof DataSource;
     }
 
     /**

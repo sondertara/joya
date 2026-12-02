@@ -795,14 +795,29 @@ class JoyaSpringSidecarIntegrationTest {
                             "已绑定主 DataSource 的 JpaTransactionManager 应被选中并接管 joya.tx");
                 });
 
-        // 2. JpaTransactionManager 未绑定 DataSource：回退纯 JDBC 事务引擎
+        // 2. JpaTransactionManager 未绑定 DataSource：默认 strict=true 时 Fail-Fast 阻断启动；显式关闭 strict 时回退纯 JDBC 引擎
+        autoDiscoveryRunner()
+                .withUserConfiguration(UnboundJpaTxManagerConfig.class)
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:h2:mem:jpa_unbound_fail_db;MODE=MYSQL;DB_CLOSE_DELAY=-1",
+                        "spring.datasource.username=sa",
+                        "spring.datasource.password=",
+                        "spring.datasource.type=org.h2.jdbcx.JdbcDataSource")
+                .run(context -> {
+                    Throwable failure = context.getStartupFailure();
+                    assertNotNull(failure, "未绑定 DataSource 的 JpaTransactionManager 默认应 Fail-Fast 阻断启动");
+                    Throwable root = org.springframework.core.NestedExceptionUtils.getMostSpecificCause(failure);
+                    assertTrue(root instanceof IllegalStateException, root.getClass().getName());
+                    assertTrue(root.getMessage().contains("strict-transaction-binding"), root.getMessage());
+                });
         autoDiscoveryRunner()
                 .withUserConfiguration(UnboundJpaTxManagerConfig.class)
                 .withPropertyValues(
                         "spring.datasource.url=jdbc:h2:mem:jpa_unbound_db;MODE=MYSQL;DB_CLOSE_DELAY=-1",
                         "spring.datasource.username=sa",
                         "spring.datasource.password=",
-                        "spring.datasource.type=org.h2.jdbcx.JdbcDataSource")
+                        "spring.datasource.type=org.h2.jdbcx.JdbcDataSource",
+                        "joya.primary.strict-transaction-binding=false")
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     JoyaClient client = context.getBean(JoyaClient.class);
@@ -810,17 +825,27 @@ class JoyaSpringSidecarIntegrationTest {
                             context.getBean(org.springframework.orm.jpa.JpaTransactionManager.class);
                     client.tx(tx -> tx.sql("SELECT 1").value(Integer.class));
                     assertEquals(0, jpaTm.getTransactionCalls(),
-                            "未绑定 DataSource 的 JpaTransactionManager 不应被选用");
+                            "显式关闭 strict-transaction-binding 时未绑定 DataSource 的 JpaTransactionManager 不应被选用");
                 });
 
         // 3. P1-5：主 DataSource 为 LazyConnectionDataSourceProxy(RAW_DS)，而事务管理器绑定在 RAW_DS 上时，
-        // 资源键不一致，绝不能当作匹配（否则 DataSourceUtils 按代理实例查不到绑定在 RAW_DS 上的连接）
+        // 资源键不一致，绝不能当作匹配；默认 Fail-Fast 阻断，关闭 strict 时回退纯 JDBC 引擎
         assertFalse(com.sondertara.joya.spring.support.SpringTxEngine.matchesDataSource(
                 WrappedDataSourceWithInnerBoundJpaConfig.RAW_DS,
                 new org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy(
                         WrappedDataSourceWithInnerBoundJpaConfig.RAW_DS)));
         autoDiscoveryRunner()
                 .withUserConfiguration(WrappedDataSourceWithInnerBoundJpaConfig.class)
+                .run(context -> {
+                    Throwable failure = context.getStartupFailure();
+                    assertNotNull(failure, "代理包裹导致资源键失配时默认应 Fail-Fast 阻断启动");
+                    Throwable root = org.springframework.core.NestedExceptionUtils.getMostSpecificCause(failure);
+                    assertTrue(root instanceof IllegalStateException, root.getClass().getName());
+                    assertTrue(root.getMessage().contains("strict-transaction-binding"), root.getMessage());
+                });
+        autoDiscoveryRunner()
+                .withUserConfiguration(WrappedDataSourceWithInnerBoundJpaConfig.class)
+                .withPropertyValues("joya.primary.strict-transaction-binding=false")
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     JoyaClient client = context.getBean(JoyaClient.class);

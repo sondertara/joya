@@ -213,4 +213,54 @@ class JoyaSqlLogSupportTest {
                 new com.sondertara.joya.core.kernel.observe.SqlExecutionResult(-1L, -1L, new int[0], List.of(), 1_000_000L));
         org.junit.jupiter.api.Assertions.assertTrue(logEntries.get(0).contains("batch rows=?"), logEntries.get(0));
     }
+
+    @Test
+    void positionalParametersInSensitiveSqlAreRedactedAcrossSingleAndMultilineStatements() {
+        List<Pattern> defaultPatterns = JoyaSqlLogSupport.compilePatterns(
+                new JoyaProperties().getSqlLogRedactPatterns());
+
+        // 1. 单行位置参数原生 SQL 含 password
+        SqlStatement singleLine = SqlStatement.update(
+                "UPDATE t_user SET password = ? WHERE id = ?", "rawSecret123", 42L);
+        assertEquals(List.of("***", "***"), JoyaSqlLogSupport.maskedArgs(singleLine, defaultPatterns));
+
+        // 2. Java 17 多行 Text Block 含 api_key / access_key
+        SqlStatement multiLine = SqlStatement.update("""
+                UPDATE t_client
+                SET api_key = ?,
+                    access_key = ?
+                WHERE id = ?
+                """, "ak_live_123", "sk_live_456", 9L);
+        assertEquals(List.of("***", "***", "***"), JoyaSqlLogSupport.maskedArgs(multiLine, defaultPatterns));
+
+        // 3. 普通无敏感词位置参数 SQL 保持明文打印
+        SqlStatement benign = SqlStatement.select(
+                "SELECT * FROM t_user WHERE user_name = ? AND age > ?", "alice", 18);
+        assertEquals(List.of("alice", 18), JoyaSqlLogSupport.maskedArgs(benign, defaultPatterns));
+
+        // 4. 具名参数保留真实列名语义：仅脱敏 :password，不误伤同句 :userName
+        SqlStatement named = SqlStatement.of(
+                "UPDATE t_user SET password = ?, user_name = ? WHERE id = ?",
+                List.of(
+                        SqlParameter.of(1, "password", "secret999", ParameterSource.RAW),
+                        SqlParameter.of(2, "userName", "bob", ParameterSource.RAW),
+                        SqlParameter.of(3, "id", 7L, ParameterSource.RAW)),
+                StatementMetadata.empty());
+        assertEquals(List.of("***", "bob", 7L), JoyaSqlLogSupport.maskedArgs(named, defaultPatterns));
+
+        // 5. 无 .* 锚点的自定义精确正则同样对位置参数原生 SQL 生效
+        List<Pattern> exactPatterns = JoyaSqlLogSupport.compilePatterns(List.of("(?i)id_card"));
+        SqlStatement customPositional = SqlStatement.update(
+                "UPDATE t_user SET id_card = ? WHERE id = ?", "110101199001011234", 1L);
+        assertEquals(List.of("***", "***"), JoyaSqlLogSupport.maskedArgs(customPositional, exactPatterns));
+
+        // 6. 带反引号连字符列名（`api-key`）命中默认脱敏正则，普通减法表达式不误伤
+        SqlStatement hyphenatedColumn = SqlStatement.update(
+                "UPDATE t_client SET `api-key` = ? WHERE id = ?", "ak_secret", 10L);
+        assertEquals(List.of("***", "***"), JoyaSqlLogSupport.maskedArgs(hyphenatedColumn, defaultPatterns));
+
+        SqlStatement subtraction = SqlStatement.select(
+                "SELECT * FROM t_score WHERE score-bonus > ?", 100);
+        assertEquals(List.of(100), JoyaSqlLogSupport.maskedArgs(subtraction, defaultPatterns));
+    }
 }

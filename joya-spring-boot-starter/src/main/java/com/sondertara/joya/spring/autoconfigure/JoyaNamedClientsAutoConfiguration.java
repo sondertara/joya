@@ -2,7 +2,6 @@ package com.sondertara.joya.spring.autoconfigure;
 
 import com.sondertara.joya.core.JoyaClient;
 import com.sondertara.joya.spring.support.JoyaManagedTransactionManager;
-import com.sondertara.joya.utils.Strings;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.annotation.AnnotatedBeanDefinition;
@@ -28,6 +27,7 @@ import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ConfigurationCondition;
+import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.core.type.MethodMetadata;
@@ -37,9 +37,7 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 
 import javax.sql.DataSource;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 为 {@code joya.datasources} 中配置的每个命名扩展库按需注册 {@link JoyaClient} Bean（携带 {@link Qualifier}，
@@ -89,18 +87,14 @@ public class JoyaNamedClientsAutoConfiguration {
                 return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaSidecarTxManagement")
                         .because("joya is not configured or disabled"));
             }
-            JoyaProperties.PrimaryDataSourceProperties primary = properties.getPrimary();
-            if (!primary.isUseSpring()
-                    && Strings.isBlank(primary.getDataSourceBean())
-                    && Boolean.TRUE.equals(primary.getExposeTransactionManager())) {
-                return ConditionOutcome.match(ConditionMessage.forCondition("JoyaSidecarTxManagement")
-                        .found("self-managed primary expose-transaction-manager=true").atAll());
-            }
-            for (JoyaProperties.JoyaDataSourceProperties ds : properties.getDatasources()) {
-                if (Strings.isBlank(ds.getDataSourceBean())
-                        && Boolean.TRUE.equals(ds.getExposeTransactionManager())) {
+            for (DataSourceSpec spec : DataSourceSpecResolver.resolveAll(properties)) {
+                if (spec instanceof DataSourceSpec.SelfManaged selfManaged
+                        && selfManaged.explicitlyExposesTransactionManager()) {
                     return ConditionOutcome.match(ConditionMessage.forCondition("JoyaSidecarTxManagement")
-                            .found("self-managed sidecar expose-transaction-manager=true").items(ds.getName()));
+                            .found(selfManaged.primary()
+                                    ? "self-managed primary expose-transaction-manager=true"
+                                    : "self-managed sidecar expose-transaction-manager=true")
+                            .items(selfManaged.name()));
                 }
             }
             return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaSidecarTxManagement")
@@ -108,12 +102,17 @@ public class JoyaNamedClientsAutoConfiguration {
         }
     }
 
-    private static final class NamedClientRegistrar implements BeanDefinitionRegistryPostProcessor {
+    private static final class NamedClientRegistrar implements BeanDefinitionRegistryPostProcessor, Ordered {
 
         private final Environment environment;
 
         private NamedClientRegistrar(Environment environment) {
             this.environment = environment;
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.LOWEST_PRECEDENCE - 10;
         }
 
         @Override
@@ -133,9 +132,8 @@ public class JoyaNamedClientsAutoConfiguration {
             if (properties != null && !properties.isEnabled()) {
                 return;
             }
-            String primaryName = (properties == null || Strings.isBlank(properties.getPrimary().getName()))
-                    ? JoyaClientRegistry.PRIMARY
-                    : properties.getPrimary().getName().trim();
+            DataSourceSpec primarySpec = DataSourceSpecResolver.resolvePrimary(properties);
+            String primaryName = primarySpec.name();
             qualifyAutoConfiguredPrimaryClient(registry, primaryName);
             qualifyAutoConfiguredPrimaryTxManager(registry, primaryName);
 
@@ -145,28 +143,20 @@ public class JoyaNamedClientsAutoConfiguration {
 
             // 若自建主库显式开启 expose-transaction-manager=true，但容器已有其他外部 TM 导致主 transactionManager 退让，
             // 则在保护已有唯一默认 TM 为 @Primary 后，为主库补注命名非 @Primary 事务管理器。
-            if (properties != null) {
-                JoyaProperties.PrimaryDataSourceProperties primaryProps = properties.getPrimary();
-                if (!primaryProps.isUseSpring()
-                        && Strings.isBlank(primaryProps.getDataSourceBean())
-                        && Boolean.TRUE.equals(primaryProps.getExposeTransactionManager())
-                        && !hasAutoConfiguredPrimaryTxManager(registry)) {
-                    promoteUniqueDefaultTransactionManagerToPrimary(registry);
-                    registerNamedTransactionManager(registry, registryBeanName, primaryName);
-                }
+            if (properties != null
+                    && primarySpec instanceof DataSourceSpec.SelfManaged primarySelfManaged
+                    && primarySelfManaged.explicitlyExposesTransactionManager()
+                    && !hasAutoConfiguredPrimaryTxManager(registry)) {
+                promoteUniqueDefaultTransactionManagerToPrimary(registry);
+                registerNamedTransactionManager(registry, registryBeanName, primaryName);
             }
 
-            if (properties == null || properties.getDatasources().isEmpty()) {
+            List<DataSourceSpec> extras = DataSourceSpecResolver.resolveExtras(properties);
+            if (extras.isEmpty()) {
                 return;
             }
-            Set<String> seen = new HashSet<>();
-            seen.add(primaryName);
-
-            for (JoyaProperties.JoyaDataSourceProperties dsProps : properties.getDatasources()) {
-                String name = dsProps.getName() == null ? "" : dsProps.getName().trim();
-                if (name.isEmpty() || !seen.add(name)) {
-                    continue;
-                }
+            for (DataSourceSpec spec : extras) {
+                String name = spec.name();
                 if (!hasExistingNamedClient(registry, existingClientBeans, name)) {
                     String beanName = resolveUniqueBeanName(registry, name);
                     RootBeanDefinition bd = new RootBeanDefinition(JoyaClient.class);
@@ -178,8 +168,8 @@ public class JoyaNamedClientsAutoConfiguration {
                     bd.addQualifier(new AutowireCandidateQualifier(Qualifier.class, name));
                     registry.registerBeanDefinition(beanName, bd);
                 }
-                if (Strings.isBlank(dsProps.getDataSourceBean())
-                        && Boolean.TRUE.equals(dsProps.getExposeTransactionManager())) {
+                if (spec instanceof DataSourceSpec.SelfManaged selfManaged
+                        && selfManaged.explicitlyExposesTransactionManager()) {
                     promoteUniqueDefaultTransactionManagerToPrimary(registry);
                     registerNamedTransactionManager(registry, registryBeanName, name);
                 }

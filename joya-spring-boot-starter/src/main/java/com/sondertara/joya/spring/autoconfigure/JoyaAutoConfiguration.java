@@ -17,14 +17,16 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.SpringBootCondition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.sql.init.dependency.DatabaseInitializationDependencyConfigurer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.ConfigurationCondition;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
-import org.springframework.transaction.TransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
@@ -48,7 +50,8 @@ import javax.sql.DataSource;
                 "org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration",
                 "org.springframework.boot.autoconfigure.transaction.jta.JtaAutoConfiguration",
                 "org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration",
-                "org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfiguration"
+                "org.springframework.boot.autoconfigure.liquibase.LiquibaseAutoConfiguration",
+                "org.springframework.boot.autoconfigure.sql.init.SqlInitializationAutoConfiguration"
         },
         beforeName = {
                 // 排在 TransactionAutoConfiguration 之前，使自建主库自动暴露的 transactionManager 能够触发
@@ -59,6 +62,7 @@ import javax.sql.DataSource;
 @ConditionalOnClass({DataSource.class, JoyaClient.class})
 @ConditionalOnProperty(prefix = "joya", name = "enabled", havingValue = "true", matchIfMissing = true)
 @Conditional(JoyaAutoConfiguration.OnJoyaDataSourceAvailableCondition.class)
+@Import(DatabaseInitializationDependencyConfigurer.class)
 @EnableConfigurationProperties(JoyaProperties.class)
 public class JoyaAutoConfiguration {
 
@@ -84,12 +88,12 @@ public class JoyaAutoConfiguration {
     }
 
     /**
-     * 自建主库（{@code joya.primary.use-spring=false} 且无外部 {@link TransactionManager} Bean）时，
+     * 自建主库（{@code joya.primary.use-spring=false} 且无外部 {@link PlatformTransactionManager} Bean）时，
      * 自动暴露主 {@code transactionManager}，使纯 Joya 服务开箱即用声明式 {@code @Transactional}。
      */
     @Bean(name = "transactionManager")
     @Primary
-    @ConditionalOnMissingBean(TransactionManager.class)
+    @ConditionalOnMissingBean(PlatformTransactionManager.class)
     @Conditional(OnSelfManagedPrimaryTxManagerCondition.class)
     public JoyaManagedTransactionManager joyaPrimaryTransactionManager(JoyaClientRegistry registry) {
         return registry.primaryTransactionManager();
@@ -117,35 +121,26 @@ public class JoyaAutoConfiguration {
         @Override
         public ConditionOutcome getMatchOutcome(ConditionContext context, AnnotatedTypeMetadata metadata) {
             Binder binder = Binder.get(context.getEnvironment());
-            boolean useSpring = binder.bind("joya.primary.use-spring", Boolean.class).orElse(true);
-            if (!useSpring) {
+            DataSourceSpec primary = DataSourceSpecResolver.resolvePrimary(binder);
+            if (primary instanceof DataSourceSpec.SelfManaged) {
                 return ConditionOutcome.match(ConditionMessage.forCondition("JoyaDataSource")
                         .found("self-managed primary").items("joya.primary.use-spring=false"));
             }
-            String dsBean = binder.bind("joya.primary.data-source-bean", String.class).orElse("");
-            if (!dsBean.isBlank()) {
+            if (primary instanceof DataSourceSpec.BeanRef beanRef) {
                 return ConditionOutcome.match(ConditionMessage.forCondition("JoyaDataSource")
-                        .found("explicit data-source-bean").items(dsBean));
+                        .found("explicit data-source-bean").items(beanRef.dataSourceBean()));
             }
             ConfigurableListableBeanFactory bf = context.getBeanFactory();
             if (bf != null && bf.getBeanNamesForType(DataSource.class, true, false).length > 0) {
                 return ConditionOutcome.match(ConditionMessage.forCondition("JoyaDataSource")
                         .found("Spring DataSource bean").atAll());
             }
-            if (hasExplicitDatasourceConfig(binder)) {
+            if (DataSourceSpecResolver.hasExplicitDataSourceConfig(binder)) {
                 return ConditionOutcome.match(ConditionMessage.forCondition("JoyaDataSource")
                         .found("explicit joya datasource properties").atAll());
             }
             return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaDataSource")
                     .didNotFind("any Spring DataSource bean or explicit Joya DataSource configuration").atAll());
-        }
-
-        private static boolean hasExplicitDatasourceConfig(Binder binder) {
-            return binder.bind("joya.primary.url", String.class).isBound()
-                    || binder.bind("joya.primary.jndi-name", String.class).isBound()
-                    || binder.bind("joya.datasources[0].name", String.class).isBound()
-                    || binder.bind("joya.datasources[0].url", String.class).isBound()
-                    || binder.bind("joya.datasources[0].data-source-bean", String.class).isBound();
         }
     }
 
@@ -221,23 +216,14 @@ public class JoyaAutoConfiguration {
         @Override
         public ConditionOutcome getMatchOutcome(ConditionContext context, AnnotatedTypeMetadata metadata) {
             Binder binder = Binder.get(context.getEnvironment());
-            boolean useSpring = binder.bind("joya.primary.use-spring", Boolean.class).orElse(true);
-            if (useSpring) {
-                return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaSelfManagedPrimaryTxManager")
-                        .because("joya.primary.use-spring is true"));
+            DataSourceSpec primary = DataSourceSpecResolver.resolvePrimary(binder);
+            if (primary instanceof DataSourceSpec.SelfManaged selfManaged
+                    && selfManaged.allowsAutoExposePrimaryTransactionManager()) {
+                return ConditionOutcome.match(ConditionMessage.forCondition("JoyaSelfManagedPrimaryTxManager")
+                        .found("self-managed primary DataSource without expose-transaction-manager=false").atAll());
             }
-            String dsBean = binder.bind("joya.primary.data-source-bean", String.class).orElse("");
-            if (!dsBean.isBlank()) {
-                return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaSelfManagedPrimaryTxManager")
-                        .because("joya.primary.data-source-bean is configured"));
-            }
-            Boolean expose = binder.bind("joya.primary.expose-transaction-manager", Boolean.class).orElse(null);
-            if (Boolean.FALSE.equals(expose)) {
-                return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaSelfManagedPrimaryTxManager")
-                        .because("joya.primary.expose-transaction-manager is false"));
-            }
-            return ConditionOutcome.match(ConditionMessage.forCondition("JoyaSelfManagedPrimaryTxManager")
-                    .found("self-managed primary DataSource without expose-transaction-manager=false").atAll());
+            return ConditionOutcome.noMatch(ConditionMessage.forCondition("JoyaSelfManagedPrimaryTxManager")
+                    .because("primary DataSource is not self-managed or expose-transaction-manager is false"));
         }
     }
 }

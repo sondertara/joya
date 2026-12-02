@@ -297,7 +297,8 @@ public final class ExecutionKernel {
         SqlStatement rewritten = prepared.statement();
         Dialect currentDialect = dialectFor(prepared);
         return observer.observeStream(rewritten, null,
-                () -> executor.queryStream(rewritten, mapper, currentDialect.streamFetchSize()),
+                () -> executor.openCursor(rewritten, mapper, currentDialect.streamFetchSize()),
+                !connections.managesStreamLifecycle(),
                 connections::onStreamClose);
     }
 
@@ -366,7 +367,8 @@ public final class ExecutionKernel {
         Dialect currentDialect = dialectFor(prepared);
         SqlStatement paged = currentDialect.pageSql(rewritten, offset, limit);
         return observer.observeStream(paged, pageView(rewritten, offset, limit),
-                () -> executor.queryStream(paged, mapper, currentDialect.streamFetchSize()),
+                () -> executor.openCursor(paged, mapper, currentDialect.streamFetchSize()),
+                !connections.managesStreamLifecycle(),
                 connections::onStreamClose);
     }
 

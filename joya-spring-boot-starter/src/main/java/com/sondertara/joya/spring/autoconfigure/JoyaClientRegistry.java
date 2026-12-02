@@ -41,28 +41,38 @@ public final class JoyaClientRegistry implements AutoCloseable {
     private final Map<String, JoyaClient> clients;
     private final List<AutoCloseable> managedResources;
     private final Map<String, DataSource> sidecarDataSources;
+    private final Map<String, DataSource> healthCheckDataSources;
     private final Map<String, JoyaManagedTransactionManager> exposedTransactionManagers;
     private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
 
     public JoyaClientRegistry(Map<String, JoyaClient> clients) {
-        this(PRIMARY, clients, List.of(), Map.of(), Map.of());
+        this(PRIMARY, clients, List.of(), Map.of(), Map.of(), Map.of());
     }
 
     public JoyaClientRegistry(String primaryName, Map<String, JoyaClient> clients) {
-        this(primaryName, clients, List.of(), Map.of(), Map.of());
+        this(primaryName, clients, List.of(), Map.of(), Map.of(), Map.of());
     }
 
     JoyaClientRegistry(String primaryName,
                        Map<String, JoyaClient> clients,
                        List<AutoCloseable> managedResources,
                        Map<String, DataSource> sidecarDataSources) {
-        this(primaryName, clients, managedResources, sidecarDataSources, Map.of());
+        this(primaryName, clients, managedResources, sidecarDataSources, sidecarDataSources, Map.of());
     }
 
     JoyaClientRegistry(String primaryName,
                        Map<String, JoyaClient> clients,
                        List<AutoCloseable> managedResources,
                        Map<String, DataSource> sidecarDataSources,
+                       Map<String, JoyaManagedTransactionManager> exposedTransactionManagers) {
+        this(primaryName, clients, managedResources, sidecarDataSources, sidecarDataSources, exposedTransactionManagers);
+    }
+
+    JoyaClientRegistry(String primaryName,
+                       Map<String, JoyaClient> clients,
+                       List<AutoCloseable> managedResources,
+                       Map<String, DataSource> sidecarDataSources,
+                       Map<String, DataSource> healthCheckDataSources,
                        Map<String, JoyaManagedTransactionManager> exposedTransactionManagers) {
         Objects.requireNonNull(primaryName, "primaryName must not be null");
         Objects.requireNonNull(clients, "clients must not be null");
@@ -79,6 +89,9 @@ public final class JoyaClientRegistry implements AutoCloseable {
         this.sidecarDataSources = sidecarDataSources == null || sidecarDataSources.isEmpty()
                 ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(sidecarDataSources));
+        this.healthCheckDataSources = healthCheckDataSources == null || healthCheckDataSources.isEmpty()
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(healthCheckDataSources));
         this.exposedTransactionManagers = exposedTransactionManagers == null || exposedTransactionManagers.isEmpty()
                 ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(exposedTransactionManagers));
@@ -121,6 +134,11 @@ public final class JoyaClientRegistry implements AutoCloseable {
     /** 返回由 Joya 自身创建并托管的旁路数据源映射（不含复用 Spring 容器的 DataSource Bean）。 */
     Map<String, DataSource> sidecarDataSources() {
         return sidecarDataSources;
+    }
+
+    /** 返回启用了 Actuator 健康检查（{@code health-check=true}）的自建托管数据源映射。 */
+    Map<String, DataSource> healthCheckDataSources() {
+        return healthCheckDataSources;
     }
 
     /** 获取主数据源对应的自管 {@link JoyaManagedTransactionManager}（仅当自建主库开启事务管理器暴露时可用）。 */

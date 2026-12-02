@@ -13,6 +13,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ApplicationContext;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Service;
 import org.springframework.test.context.ContextConfiguration;
 
@@ -28,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @JoyaTest(properties = {
         "joya.batch-size=250",
-        "spring.datasource.generate-unique-name=true"
+        "spring.datasource.generate-unique-name=true",
+        "spring.transaction.default-timeout=33"
 })
 @ContextConfiguration(classes = JoyaTestSliceIntegrationTest.SliceApp.class)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -52,6 +54,9 @@ class JoyaTestSliceIntegrationTest {
     @Autowired
     private UserAccountMapper userMapper;
 
+    @Autowired
+    private DataSourceTransactionManager transactionManager;
+
     @BeforeEach
     void initSchema() {
         joya.sql("""
@@ -67,6 +72,8 @@ class JoyaTestSliceIntegrationTest {
     void sliceLoadsJoyaAndMapper_excludesService_andAppliesProperties() {
         assertNotNull(joya);
         assertNotNull(userMapper);
+        assertEquals(33, transactionManager.getDefaultTimeout(),
+                "@JoyaTest 应导入 TransactionManagerCustomizationAutoConfiguration 使 spring.transaction.* 生效");
         assertEquals(250, joya.settings().executionOptions().batchSize(), "@JoyaTest(properties) 应正确注入环境");
         assertFalse(context.getBeansOfType(ExcludedBusinessService.class).size() > 0,
                 "@JoyaTest 切片默认应过滤掉 @Service 业务组件");

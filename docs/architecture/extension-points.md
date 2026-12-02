@@ -59,7 +59,7 @@ JoyaClient.builder(dataSource)
 > 以 `FactoryBean` 声明、`getObjectType()` 依赖初始化才能确定的实现同样会被发现；单值扩展点在 Bean 正在创建时返回惰性代理。
 
 > **SQL 日志与慢 SQL 脱敏观测**：开启 `joya.sql-log=true` 或配置 `joya.slow-sql-threshold-ms > 0` 后，内置 `joyaSqlLogListener` 在 `afterExecute` / `onError` 统一观测耗时（`elapsed=xx.xxms`），并自动携带客户端标识前缀（如 `[Joya SQL][primary]`、`[Joya SQL SLOW][order]`）：
-> 开启 `sql-log=true` 时输出全量 `INFO` 日志与 `ERROR` 日志；仅配置 `slow-sql-threshold-ms > 0` 时对快请求零开销，仅对达到慢阈值的请求输出 `WARN` 告警（慢异常以 `ERROR` 输出）。同时开启 `joya.sql-log-print-args` 时，参数值会按逻辑名匹配 `joya.sql-log-redact-patterns`（默认覆盖 password / passwd / secret / token / credential）后替换为 `***`；
+> 开启 `sql-log=true` 时输出全量 `INFO` 日志与 `ERROR` 日志；仅配置 `slow-sql-threshold-ms > 0` 时对快请求零开销，仅对达到慢阈值的请求输出 `WARN` 告警（慢异常以 `ERROR` 输出）。同时开启 `joya.sql-log-print-args` 时，参数值会按逻辑名匹配 `joya.sql-log-redact-patterns`（默认覆盖 password / passwd / secret / token / credential / api_key / access_key / private_key）后替换为 `***`，对原生 `?` 位置参数则在 SQL 命中敏感标识符时做整句位置参数兜底脱敏；
 > 非法正则在启动期直接失败，不会带着未脱敏日志运行。
 
 所有扩展点实现 `Ordered`：`order()` 升序，同值按 `Class.getName()` 字典序；排序在首次执行时惰性完成一次。

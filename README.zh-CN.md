@@ -98,14 +98,14 @@ Long orderId = joya.txCall(tx -> {
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-spring-boot-starter</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
 </dependency>
 <!-- Starter 已内置 spring-boot-starter-jdbc（HikariCP + JDBC + 事务）与 jakarta.persistence-api，
      直接引入对应数据库驱动（如 mysql-connector-j / postgresql）即可作为主 ORM 开箱即用 -->
 ```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.0")
+implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.1")
 ```
 
 ### 纯 Java 项目（无 Spring）
@@ -114,12 +114,12 @@ implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.0")
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-core</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
 </dependency>
 ```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-core:1.2.0")
+implementation("com.sondertara.joya:joya-core:1.2.1")
 ```
 
 ---
