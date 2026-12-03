@@ -28,8 +28,8 @@ import java.util.Map;
  * <ul>
  *   <li>为 Joya 自建托管（旁路或 {@code use-spring=false}）的 {@link DataSource} 注册聚合 {@link HealthContributor}，
  *       复用的 Spring 容器数据源则由 Spring Boot 自带 {@code db} 健康检查负责，避免重复探活；</li>
- *   <li>当容器中存在 {@link MeterRegistry} 时，自动将 {@link MicrometerMetricsTrackerFactory} 绑定到 Joya 自建的
- *       {@link HikariDataSource} 实例，使其连接池指标（{@code hikaricp.*}）纳入监控体系。</li>
+ *   <li>当容器中存在 {@link MeterRegistry} 且 classpath 启用 HikariCP 时，自动将 {@link MicrometerMetricsTrackerFactory}
+ *       可选绑定到 Joya 自建的 {@link HikariDataSource} 实例（其他连接池实现自动跳过），使其连接池指标（{@code hikaricp.*}）纳入监控体系。</li>
  * </ul>
  */
 @AutoConfiguration(

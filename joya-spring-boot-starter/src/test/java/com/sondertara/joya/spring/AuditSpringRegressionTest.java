@@ -346,11 +346,12 @@ class AuditSpringRegressionTest {
                 });
     }
 
-    // ===== P0-4: 漏填 url 非 NPE 自解释报错 + hikari 嵌套绑定成功与拼写错误 Fail-Fast =====
+    // ===== P0-4: 漏填 url 非 NPE 自解释报错 + pool-properties 嵌套绑定成功（兼容非 Hikari 池属性）与拼写错误 Fail-Fast =====
 
     public static class MockPoolDataSource extends AbstractDataSource {
         private String url;
         private int maximumPoolSize = 10;
+        private int maxActive = 20;
         private Properties dataSourceProperties = new Properties();
 
         public String getUrl() {
@@ -373,6 +374,14 @@ class AuditSpringRegressionTest {
 
         public void setMaximumPoolSize(int maximumPoolSize) {
             this.maximumPoolSize = maximumPoolSize;
+        }
+
+        public int getMaxActive() {
+            return maxActive;
+        }
+
+        public void setMaxActive(int maxActive) {
+            this.maxActive = maxActive;
         }
 
         public Properties getDataSourceProperties() {
@@ -398,7 +407,7 @@ class AuditSpringRegressionTest {
     }
 
     @Test
-    void selfManagedDataSource_missingUrlThrowsActionableErrorNotNpe_andHikariBindsNestedPropsWhileFailingOnTypos() {
+    void selfManagedDataSource_missingUrlThrowsActionableErrorNotNpe_andPoolPropertiesBindsNestedPropsWhileFailingOnTypos() {
         // 1. 漏填 url -> 明确提示 .url 缺失，绝不抛 NullPointerException
         runner("p0_4_missing_url")
                 .withPropertyValues("joya.datasources[0].name=order")
@@ -410,14 +419,15 @@ class AuditSpringRegressionTest {
                     assertTrue(root.getMessage().contains("joya.datasources[0].url"), root.getMessage());
                 });
 
-        // 2. 合法标量 + 嵌套 data-source-properties 端到端成功绑定
-        runner("p0_4_hikari_ok")
+        // 2. 合法标量（含非 Hikari 风格 max-active）+ 嵌套 data-source-properties 端到端成功绑定
+        runner("p0_4_pool_ok")
                 .withPropertyValues(
                         "joya.datasources[0].name=order",
                         "joya.datasources[0].url=jdbc:h2:mem:p0_4_order;DB_CLOSE_DELAY=-1",
                         "joya.datasources[0].type=" + MockPoolDataSource.class.getName(),
-                        "joya.datasources[0].hikari.maximum-pool-size=24",
-                        "joya.datasources[0].hikari.data-source-properties.rewriteBatchedStatements=true")
+                        "joya.datasources[0].pool-properties.maximum-pool-size=24",
+                        "joya.datasources[0].pool-properties.max-active=48",
+                        "joya.datasources[0].pool-properties.data-source-properties.rewriteBatchedStatements=true")
                 .run(ctx -> {
                     assertNull(ctx.getStartupFailure(), () -> "unexpected failure: " + ctx.getStartupFailure());
                     JoyaClient order = ctx.getBean("order", JoyaClient.class);
@@ -426,20 +436,21 @@ class AuditSpringRegressionTest {
                                     ? extractOriginDataSource(order)
                                     : null);
                     assertEquals(24, pool.getMaximumPoolSize());
+                    assertEquals(48, pool.getMaxActive());
                     assertEquals("true", String.valueOf(pool.getDataSourceProperties().get("rewriteBatchedStatements")));
                 });
 
         // 3. 拼写错误属性（max-pool-size）立即 Fail-Fast 拒绝，不再静默忽略
-        runner("p0_4_hikari_typo")
+        runner("p0_4_pool_typo")
                 .withPropertyValues(
                         "joya.datasources[0].name=order",
                         "joya.datasources[0].url=jdbc:h2:mem:p0_4_typo;DB_CLOSE_DELAY=-1",
                         "joya.datasources[0].type=" + MockPoolDataSource.class.getName(),
-                        "joya.datasources[0].hikari.max-pool-size=99")
+                        "joya.datasources[0].pool-properties.max-pool-size=99")
                 .run(ctx -> {
                     Throwable failure = ctx.getStartupFailure();
-                    assertNotNull(failure, "拼写错误的 hikari 属性必须启动失败");
-                    assertTrue(failure.getMessage().contains("joya.datasources[0].hikari")
+                    assertNotNull(failure, "拼写错误的 pool-properties 属性必须启动失败");
+                    assertTrue(failure.getMessage().contains("joya.datasources[0].pool-properties")
                             || rootCause(failure).getMessage().contains("max-pool-size"));
                 });
     }

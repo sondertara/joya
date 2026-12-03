@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Changed（架构演进）
+- **配置模型与文档连接池去 Hikari 化（`joya-spring-boot-starter`）**：
+  - 将 `JoyaProperties` 自建数据源扩展属性 `joya.primary.hikari` / `joya.datasources[i].hikari` 更名为连接池中立的 `pool-properties`（`poolProperties`），同步更新 `DataSourceSpecResolver`、`JoyaDataSourceFactory` 校验报错与单元测试（覆盖非 Hikari 风格属性绑定验证）。
+  - 澄清 `README.md`、`README.zh-CN.md`、`docs/quick_start.md` 与 `AGENTS.md` 中的连接池无关契约：Joya 核心与 Starter 均不绑定特定连接池，仅遵循 Spring Boot ORM Starter 惯例传递引入 `spring-boot-starter-jdbc`（默认自带 HikariCP 开箱即用），支持排除替换或通过 `type` / `pool-properties` / `data-source-bean` 接入 Druid、DBCP2、Tomcat JDBC 等任意连接池，并在检测到 HikariCP 时可选桥接 Micrometer 指标。
+
 ## [1.2.1] - 2026-12-03
 
 ### Added（新增能力）

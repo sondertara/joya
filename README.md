@@ -73,7 +73,7 @@ Long orderId = joya.txCall(tx -> {
 - **Explicit Value-Based Transactions (`Tx`)**: `1 JoyaClient = 1 DataSource`, `1 Tx = 1 Connection`. Supports nested `savepoint` / `savepointCall`, `afterCommit` / `afterCompletion` hooks, `requiresNew()`, deadlock backoff retries (`retryOnDeadlock`), and owner-thread safety guards — while participating seamlessly in Spring `@Transactional` when running on Spring Boot.
 - **Safe Defaults Against Footguns**: `WhereCriterion` comparison methods (`eq`, `gt`, `in`, ...) reject `null` / empty collections immediately so broken dynamic queries never silently degrade into unfiltered scans; optional predicates use explicit `*IfPresent` / `*IfNotBlank` / `*IfNotEmpty`. `EntityUpdate` and `EntityDelete` require a non-empty `WHERE` clause unless `.allowAll()` is explicitly called.
 - **Single-Pass AST 2.0 Compiler & Unbypassable Observability**: Queries and entity DML build typed `AstStatement` trees, pass through composable AST `SqlRewriter` plugins (tenant filters, soft deletes), and render in a single streaming pass via `SqlRenderer` with render-time `TableNameResolver` (sharding / schema switching). Every execution flows through `ExecutionKernel` and `SqlExecutionListener` (slow SQL warnings, sensitive arg masking, Micrometer `ObservationRegistry`).
-- **Spring Boot 3 Primary ORM & Sidecar Multi-DataSource**: `joya-spring-boot-starter` bundles `spring-boot-starter-jdbc` and `jakarta.persistence-api` out of the box, orders automatically after `Flyway` / `Liquibase`, supports primary + sidecar HikariCP pools with Actuator health & Micrometer metrics, zero-scan `JoyaMapper` + optional `@JoyaMapperScan`, and a lightweight `@JoyaTest` slice annotation.
+- **Spring Boot 3 Primary ORM & Sidecar Multi-DataSource**: `joya-spring-boot-starter` is pool-agnostic (follows Spring Boot ORM starter conventions by bundling `spring-boot-starter-jdbc` and `jakarta.persistence-api` out of the box), orders automatically after `Flyway` / `Liquibase`, supports primary + sidecar `DataSource` pools (auto-detecting HikariCP, Druid, DBCP2, Tomcat JDBC, or explicit `type` + `pool-properties`, with Actuator health & optional Hikari Micrometer metrics), zero-scan `JoyaMapper` + optional `@JoyaMapperScan`, and a lightweight `@JoyaTest` slice annotation.
 - **Broad Dialect Coverage**: Auto-detects MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, H2, SQLite, Oracle, DM, SQL Server, DB2, ClickHouse, Kingbase, GaussDB, and more.
 
 ---
@@ -100,8 +100,8 @@ Requirements: **JDK 17+** (`joya-spring-boot-starter` targets **Spring Boot 3.x*
     <artifactId>joya-spring-boot-starter</artifactId>
     <version>1.2.1</version>
 </dependency>
-<!-- Includes spring-boot-starter-jdbc (HikariCP + JDBC + Tx) and jakarta.persistence-api.
-     Just add your JDBC driver (e.g. mysql-connector-j / postgresql) and start coding. -->
+<!-- Pool-agnostic: follows Spring Boot ORM starter conventions by transitively including spring-boot-starter-jdbc (HikariCP by default) and jakarta.persistence-api.
+     Exclude HikariCP or use type / pool-properties / data-source-bean for Druid, DBCP2, or any DataSource; add your JDBC driver and start coding. -->
 ```
 
 ### Spring Boot 3 (Gradle Kotlin DSL)
@@ -131,7 +131,7 @@ implementation("com.sondertara.joya:joya-core:1.2.1")
 ### 1. Configuration (`application.yml`)
 
 - **Single DataSource (Zero Config)**: Configure `spring.datasource.*` and inject `JoyaClient` directly.
-- **Multi-DataSource**: Customize the primary client under `joya.primary` and declare sidecar clients under `joya.datasources` (either self-managed HikariCP pools or existing Spring `DataSource` beans):
+- **Multi-DataSource**: Customize the primary client under `joya.primary` and declare sidecar clients under `joya.datasources` (either pool-agnostic self-managed `DataSource` pools via `url`/`type`/`pool-properties` or existing Spring `DataSource` beans):
 
 ```yaml
 spring:
@@ -149,7 +149,7 @@ joya:
     use-spring: true                 # Reuses spring.datasource; set false to manage an independent primary pool
     batch-size: 2048
   datasources:
-    # Option A: Self-managed sidecar pool (no global DataSource pollution; auto Actuator health + Hikari metrics)
+    # Option A: Self-managed sidecar pool (pool-agnostic, no global DataSource pollution; auto Actuator health & optional Hikari metrics)
     - name: order
       url: jdbc:mysql://localhost:3306/order_db
       username: root

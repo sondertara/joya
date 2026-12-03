@@ -183,7 +183,7 @@ final class DataSourceSpecResolver {
             }
             if (hasCustomConnectionConfig(props, environment)) {
                 log.warn("[Joya] 'joya.primary.use-spring' is true: custom connection/pool properties under 'joya.primary' "
-                        + "(url/username/password/driver-class-name/type/hikari) will be ignored and Spring's native DataSource will be used instead. "
+                        + "(url/username/password/driver-class-name/type/pool-properties) will be ignored and Spring's native DataSource will be used instead. "
                         + "Set 'joya.primary.use-spring=false' if you want to use the custom primary datasource.");
             }
         } else if (spec instanceof DataSourceSpec.BeanRef beanRef) {
@@ -212,8 +212,8 @@ final class DataSourceSpecResolver {
         if (props.getType() != null) {
             conflicts.add(propertyPath + ".type");
         }
-        if (props.getHikari() != null && !props.getHikari().isEmpty()) {
-            conflicts.add(propertyPath + ".hikari");
+        if (props.getPoolProperties() != null && !props.getPoolProperties().isEmpty()) {
+            conflicts.add(propertyPath + ".pool-properties");
         }
         if (Boolean.TRUE.equals(props.getExposeTransactionManager())) {
             conflicts.add(propertyPath + ".expose-transaction-manager");
@@ -268,7 +268,7 @@ final class DataSourceSpecResolver {
                 || Strings.isNotBlank(props.getPassword())
                 || Strings.isNotBlank(props.getDriverClassName())
                 || props.getType() != null
-                || (props.getHikari() != null && !props.getHikari().isEmpty())
+                || (props.getPoolProperties() != null && !props.getPoolProperties().isEmpty())
                 || !collectUnsupportedJndiOrXa("joya.primary", environment).isEmpty();
     }
 

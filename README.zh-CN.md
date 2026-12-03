@@ -70,7 +70,7 @@ Long orderId = joya.txCall(tx -> {
 - **统一流式契约（`DataOps`）**：`JoyaClient`（自动提交）与 `Tx`（显式事务）实现同一份 `DataOps` 接口，三大数据入口——`db.from(Entity.class)`（查询 DSL，支持绑定离线 `Query.of(...)`）、`db.of(Entity.class)`（实体写与快捷读）、`db.sql(...)`（参数化原生 SQL）在事务内外无缝复用。
 - **单一查询入口，全形态覆盖**：从 `joya.from(Entity.class)` 出发，一脉相承覆盖完整实体、部分列装回实体、单列直取、跨表构造映射（`Record::new`）、分组聚合、宽 DTO 自动推列与 0-based 分页（支持 `PageResult.map(...)`）。
 - **标准 JPA `@Convert` 与 `@Version` 乐观锁一等支持**：内置标准 JPA `@Convert` / `AttributeConverter<X, Y>`（`jakarta` / `javax` 双栈无反射热路径，自动透传普通 DTO/Record 与 `WhereCriterion`）与 `Instant` 读写兼容；`@Version` 覆盖插入自动初值回写、单条/批量精确行计数校验（`batchExecuteExact`）、两阶段内存版本号回写、实体删除校验与 Upsert 冲突防覆盖。
-- **Spring Boot 3 主 ORM 与旁路共存一体**：Starter 默认内置 `spring-boot-starter-jdbc` 与 `jakarta.persistence-api`，引入驱动即可作为唯一主 ORM 开箱即用（自动排在 `Flyway`/`Liquibase` 之后）；主库默认复用 `spring.datasource`，自建主库或开启 `expose-transaction-manager=true` 的扩展库支持声明式 `@Transactional` 事务桥接；内置自建 Hikari 连接池指标绑定、Micrometer `ObservationRegistry` 链路追踪桥接与 `@JoyaTest` 数据层切片测试注解。
+- **Spring Boot 3 主 ORM 与旁路共存一体**：Starter 保持连接池无关（遵循 Spring Boot ORM Starter 惯例传递引入 `spring-boot-starter-jdbc` 与 `jakarta.persistence-api`，默认自带 HikariCP 开箱即用，也可按需替换为 Druid / DBCP2 等任意连接池），自动排在 `Flyway`/`Liquibase` 之后；主库默认复用 `spring.datasource`，自建主库或开启 `expose-transaction-manager=true` 的扩展库支持声明式 `@Transactional` 事务桥接；内置 Actuator 健康检查、可选 Hikari Micrometer 指标桥接、Micrometer `ObservationRegistry` 链路追踪桥接与 `@JoyaTest` 数据层切片测试注解。
 - **免扫描跨库 `JoyaMapper` 与按需 `@JoyaMapperScan`**：内置全套单表读写删与动态分页默认方法，自定义查询用 `default` 方法组合 `query()` / `ops()` / `sql(...)`；既可通过 `joya.mapper(UserMapper.class)` 随取随用，也可标注 `@JoyaMapperScan` 直接 `@Autowired` 注入。
 - **显式值事务（`Tx`）**：`1 JoyaClient = 1 DataSource`、`1 Tx = 1 Connection`，废除 `ThreadLocal` 隐式污染；支持 `savepoint` 局部回滚、`afterCommit` / `afterCompletion` 回调、`requiresNew()` 与死锁退避重试（`retryOnDeadlock`）。
 - **动态条件零样板与默认防误操作**：`WhereCriterion` 默认严格非空（传 `null` 或空集合立即报错，可选条件显式使用 `*IfPresent` / `*IfNotBlank` / `*IfNotEmpty`）；`EntityUpdate` / `EntityDelete` 默认强制非空 `WHERE`（全表操作须显式 `.allowAll()`）；外部动态筛选通过 `PageQueryParams` 强制白名单防注入。
@@ -100,8 +100,8 @@ Long orderId = joya.txCall(tx -> {
     <artifactId>joya-spring-boot-starter</artifactId>
     <version>1.2.1</version>
 </dependency>
-<!-- Starter 已内置 spring-boot-starter-jdbc（HikariCP + JDBC + 事务）与 jakarta.persistence-api，
-     直接引入对应数据库驱动（如 mysql-connector-j / postgresql）即可作为主 ORM 开箱即用 -->
+<!-- 连接池无关：遵循 Spring Boot ORM Starter 惯例传递引入 spring-boot-starter-jdbc（默认自带 HikariCP 开箱即用）与 jakarta.persistence-api；
+     可按需排除 HikariCP 或通过 type / pool-properties / data-source-bean 接入 Druid、DBCP2 等任意连接池，引入数据库驱动（如 mysql-connector-j / postgresql）即可作为主 ORM 开箱即用 -->
 ```
 
 ```kotlin
@@ -149,7 +149,7 @@ joya:
     use-spring: true              # 默认 true 复用 spring.datasource；设为 false 时在当前节点下配置独立连接池
     batch-size: 2048
   datasources:
-    # 方式 A：自建旁路连接池（不注册为全局 DataSource Bean；存在 Actuator/MeterRegistry 时自动接入健康检查与 Hikari 指标）
+    # 方式 A：自建旁路连接池（连接池无关，不注册为全局 DataSource Bean；存在 Actuator/MeterRegistry 时自动接入健康检查与可选 Hikari 指标）
     - name: order
       url: jdbc:mysql://localhost:3306/order_db
       username: root

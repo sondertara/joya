@@ -269,7 +269,7 @@ public class JoyaProperties {
         /** JDBC 驱动类名（未指定时按 {@code url} 自动推导）。 */
         private String driverClassName;
 
-        /** 显式指定连接池实现类（如 {@code com.zaxxer.hikari.HikariDataSource}）。 */
+        /** 显式指定连接池或 {@link DataSource} 实现类（如 {@code HikariDataSource}、{@code DruidDataSource}；未指定时由 Spring Boot {@code DataSourceBuilder} 自动探测）。 */
         private Class<? extends DataSource> type;
 
         /** 单库查询超时秒数覆写。 */
@@ -296,8 +296,8 @@ public class JoyaProperties {
         /** 单库标识符引用风格覆写（{@code null} 表示沿用全局 {@code joya.quote-style}）。 */
         private QuoteStyle quoteStyle;
 
-        /** 单库 Hikari 连接池属性透传绑定（如 maximum-pool-size、minimum-idle、data-source-properties）。 */
-        private java.util.Map<String, Object> hikari = new java.util.LinkedHashMap<>();
+        /** 单库连接池属性透传绑定（连接池无关；通过 Spring Boot {@code Binder} 严格绑定到目标 {@link DataSource} 实例，如 {@code maximum-pool-size}、{@code max-active}、{@code data-source-properties}）。 */
+        private java.util.Map<String, Object> poolProperties = new java.util.LinkedHashMap<>();
 
         /** 复用 Spring 容器中已存在的 {@link javax.sql.DataSource} Bean 名称（配置后不自建连接池）。 */
         private String dataSourceBean;
@@ -320,7 +320,7 @@ public class JoyaProperties {
         /**
          * 是否将该自建托管数据源纳入 Actuator {@code joyaHealthContributor} 健康检查（仅对 Joya 自建数据源生效，
          * 默认 {@code true}）。非核心归档/报表旁路库可设为 {@code false}，避免其抖动拉低全局 {@code /actuator/health}
-         * 状态；该开关不影响 Micrometer 连接池指标（{@code hikaricp.*}）采集。
+         * 状态；该开关不影响 Micrometer 连接池指标（如 HikariCP 的 {@code hikaricp.*}）采集。
          */
         private boolean healthCheck = true;
 
@@ -445,12 +445,14 @@ public class JoyaProperties {
             this.quoteStyle = quoteStyle;
         }
 
-        public java.util.Map<String, Object> getHikari() {
-            return hikari;
+        public java.util.Map<String, Object> getPoolProperties() {
+            return poolProperties;
         }
 
-        public void setHikari(java.util.Map<String, Object> hikari) {
-            this.hikari = hikari == null ? new java.util.LinkedHashMap<>() : new java.util.LinkedHashMap<>(hikari);
+        public void setPoolProperties(java.util.Map<String, Object> poolProperties) {
+            this.poolProperties = poolProperties == null
+                    ? new java.util.LinkedHashMap<>()
+                    : new java.util.LinkedHashMap<>(poolProperties);
         }
 
         public String getDataSourceBean() {

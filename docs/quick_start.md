@@ -10,8 +10,8 @@ Maven Project（Spring Boot 3）
     <artifactId>joya-spring-boot-starter</artifactId>
     <version>1.2.1</version>
 </dependency>
-<!-- Starter 已内置 spring-boot-starter-jdbc（HikariCP + JDBC + 事务）与 jakarta.persistence-api，
-     仅需额外引入对应数据库驱动即可开箱即用 -->
+<!-- 连接池无关：遵循 Spring Boot ORM Starter 惯例传递引入 spring-boot-starter-jdbc（默认自带 HikariCP 开箱即用）与 jakarta.persistence-api，
+     可按需排除 HikariCP 或通过 type / pool-properties / data-source-bean 接入 Druid、DBCP2 等任意连接池，额外引入对应数据库驱动即可开箱即用 -->
 ```
 
 Maven Project（纯 Java）

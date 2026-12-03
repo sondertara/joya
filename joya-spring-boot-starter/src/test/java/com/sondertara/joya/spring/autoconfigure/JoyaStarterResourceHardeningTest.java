@@ -53,19 +53,19 @@ class JoyaStarterResourceHardeningTest {
     }
 
     @Test
-    void buildSelfManaged_closesDataSourceWhenHikariPropertyBindingFails() {
+    void buildSelfManaged_closesDataSourceWhenPoolPropertyBindingFails() {
         TrackingCloseableDataSource.CLOSED_COUNT.set(0);
 
         JoyaDataSourceProperties props = new JoyaDataSourceProperties();
         props.setType(TrackingCloseableDataSource.class);
         props.setUrl("jdbc:h2:mem:starter_leak_guard");
-        props.setHikari(Map.of("unknownPoolOption", "bad-value"));
+        props.setPoolProperties(Map.of("unknownPoolOption", "bad-value"));
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
                 () -> JoyaDataSourceFactory.buildSelfManaged("joya.datasources[0]", props));
-        assertTrue(ex.getMessage().contains("joya.datasources[0].hikari"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("joya.datasources[0].pool-properties"), ex.getMessage());
         assertEquals(1, TrackingCloseableDataSource.CLOSED_COUNT.get(),
-                "DataSource created before failed hikari binding must be closed immediately");
+                "DataSource created before failed pool-properties binding must be closed immediately");
     }
 
     @Test

@@ -63,8 +63,9 @@ final class JoyaDataSourceFactory {
     }
 
     /**
-     * 按配置构造独立数据源，在首次建连前预设默认 Hikari 池名（{@code joya-<name>}），
-     * 并把 {@code hikari} 子属性严格绑定到实例上（未知或拼写错误的属性立即失败）。
+     * 按配置构造独立数据源（连接池无关）：若底层为 {@code HikariDataSource} 且未显式指定 {@code pool-name}，
+     * 在首次建连前预设默认池名（{@code joya-<name>}）；并通过 {@code Binder} 把 {@code pool-properties}
+     * 子属性严格绑定到目标实例上（未知或拼写错误的属性立即失败）。
      */
     static DataSource buildSelfManaged(String propertyPath,
                                        @Nullable String clientName,
@@ -82,8 +83,8 @@ final class JoyaDataSourceFactory {
         if (props.getType() == null && DataSourceBuilder.findType(classLoader) == null) {
             throw new IllegalStateException(
                     "Failed to create self-managed Joya DataSource under '" + propertyPath
-                            + "': no supported connection pool implementation (such as HikariCP) was found on the classpath. "
-                            + "Ensure 'com.zaxxer:HikariCP' (provided by 'spring-boot-starter-jdbc') is on the classpath, "
+                            + "': no supported connection pool implementation (such as HikariCP, Druid, DBCP2, or Tomcat JDBC) was found on the classpath. "
+                            + "Ensure a supported DataSource/pool (for example HikariCP provided by 'spring-boot-starter-jdbc') is on the classpath, "
                             + "or explicitly configure '" + propertyPath + ".type'.");
         }
         String url = props.getUrl().trim();
@@ -106,18 +107,18 @@ final class JoyaDataSourceFactory {
             builder.password(props.getPassword());
         }
         DataSource dataSource = builder.build();
-        Map<String, Object> hikariProps = props.getHikari();
-        boolean hasExplicitPoolName = hasExplicitHikariPoolName(hikariProps);
+        Map<String, Object> poolProps = props.getPoolProperties();
+        boolean hasExplicitPoolName = hasExplicitPoolName(poolProps);
         if (!hasExplicitPoolName
                 && Strings.isNotBlank(clientName)
                 && "com.zaxxer.hikari.HikariDataSource".equals(dataSource.getClass().getName())) {
-            // 在首次建连封板前即确立清晰可观测的默认连接池名，避免早于 Actuator 初始化建连后退化为 HikariPool-N
+            // 若底层恰好使用 HikariDataSource，在首次建连封板前即确立清晰可观测的默认连接池名，避免早于 Actuator 初始化建连后退化为 HikariPool-N
             new Binder(new MapConfigurationPropertySource(Map.of("pool-name", "joya-" + clientName.trim())))
                     .bind(ConfigurationPropertyName.EMPTY, Bindable.ofInstance(dataSource));
         }
-        if (hikariProps != null && !hikariProps.isEmpty()) {
+        if (poolProps != null && !poolProps.isEmpty()) {
             try {
-                MapConfigurationPropertySource source = new MapConfigurationPropertySource(hikariProps);
+                MapConfigurationPropertySource source = new MapConfigurationPropertySource(poolProps);
                 Binder binder = new Binder(source);
                 BindHandler strictHandler = new NoUnboundElementsBindHandler(
                         BindHandler.DEFAULT,
@@ -127,7 +128,7 @@ final class JoyaDataSourceFactory {
                 Throwable failure = (t instanceof Error)
                         ? t
                         : new IllegalStateException(
-                                "Failed to bind '" + propertyPath + ".hikari' properties onto DataSource of type "
+                                "Failed to bind '" + propertyPath + ".pool-properties' properties onto DataSource of type "
                                         + dataSource.getClass().getName(), t);
                 if (dataSource instanceof AutoCloseable closeable) {
                     try {
@@ -145,11 +146,11 @@ final class JoyaDataSourceFactory {
         return dataSource;
     }
 
-    private static boolean hasExplicitHikariPoolName(@Nullable Map<String, Object> hikariProps) {
-        if (hikariProps == null || hikariProps.isEmpty()) {
+    private static boolean hasExplicitPoolName(@Nullable Map<String, Object> poolProps) {
+        if (poolProps == null || poolProps.isEmpty()) {
             return false;
         }
-        for (String key : hikariProps.keySet()) {
+        for (String key : poolProps.keySet()) {
             if (key == null) {
                 continue;
             }

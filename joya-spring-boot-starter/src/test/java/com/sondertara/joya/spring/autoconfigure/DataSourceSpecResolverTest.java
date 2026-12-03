@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -69,5 +70,13 @@ class DataSourceSpecResolverTest {
         IllegalArgumentException ex4 = assertThrows(IllegalArgumentException.class,
                 () -> DataSourceSpecResolver.resolveAndValidateAll(dupNames, new MockEnvironment()));
         assertTrue(ex4.getMessage().contains("Duplicate Joya datasource name 'order'"), ex4.getMessage());
+
+        // 5. BeanRef 禁止叠加 pool-properties
+        JoyaProperties beanRefWithPoolProps = new JoyaProperties();
+        beanRefWithPoolProps.getPrimary().setDataSourceBean("dsBean");
+        beanRefWithPoolProps.getPrimary().setPoolProperties(Map.of("maximum-pool-size", 8));
+        IllegalStateException ex5 = assertThrows(IllegalStateException.class,
+                () -> DataSourceSpecResolver.resolveAndValidateAll(beanRefWithPoolProps, new MockEnvironment()));
+        assertTrue(ex5.getMessage().contains(".pool-properties"), ex5.getMessage());
     }
 }
