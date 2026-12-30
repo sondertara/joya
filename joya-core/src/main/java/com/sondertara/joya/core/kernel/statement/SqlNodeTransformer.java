@@ -137,7 +137,7 @@ public interface SqlNodeTransformer {
         List<SqlNode> nextValues = transformList(in.values());
         return (nextValue == in.value() && nextValues == in.values())
                 ? in
-                : new SqlNode.In(nextValue, nextValues, in.negated());
+                : new SqlNode.In(nextValue, nextValues, in.negated(), in.chunked());
     }
 
     default SqlNode transformUnary(SqlNode.Unary unary) {

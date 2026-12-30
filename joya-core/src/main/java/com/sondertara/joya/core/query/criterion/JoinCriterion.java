@@ -19,7 +19,6 @@ import java.util.function.UnaryOperator;
  * 并校验自关联与重复关联，不预先分配表别名。
  *
  * @author huangxiaohu
- * @date 2021/11/15 16:44
  * @since 1.0.0
  */
 public class JoinCriterion {

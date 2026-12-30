@@ -66,7 +66,7 @@ public final class EntityDelete<T> {
 
     /** 离线编译为不可变物理 {@link SqlStatement}。 */
     public SqlStatement toSqlStatement() {
-        return SqlRenderer.render(toAstStatement(), kernel.namingPolicy());
+        return SqlRenderer.render(toAstStatement(), kernel.settings());
     }
 
     /** 执行删除并返回 {@link MutationResult}（在线路径单趟编译）。 */
@@ -133,7 +133,7 @@ public final class EntityDelete<T> {
         }
         BatchAstStatement batch = EntityStatements.deleteBatchByPkAst(
                 meta, pk, versionMeta.columnName(), rows,
-                kernel.namingPolicy(), kernel.executionOptions().batchSize());
+                kernel.namingPolicy(), kernel.settings().batchSize());
         BatchSlice slice = kernel.batchExecuteExact(batch);
         int[] counts = slice.batchCounts();
         for (int i = 0; i < pkValues.size(); i++) {

@@ -1,0 +1,10 @@
+org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration
+org.springframework.boot.transaction.autoconfigure.TransactionManagerCustomizationAutoConfiguration
+org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration
+org.springframework.boot.jdbc.autoconfigure.DataSourceInitializationAutoConfiguration
+optional:org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
+optional:org.springframework.boot.liquibase.autoconfigure.LiquibaseAutoConfiguration
+com.sondertara.joya.spring.autoconfigure.JoyaObservationAutoConfiguration
+com.sondertara.joya.spring.autoconfigure.JoyaAutoConfiguration
+com.sondertara.joya.spring.autoconfigure.JoyaNamedClientsAutoConfiguration

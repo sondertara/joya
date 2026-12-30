@@ -1,15 +1,18 @@
 package com.sondertara.joya.core.tx;
 
-import com.sondertara.joya.core.kernel.ExecutionKernel;
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
+import com.sondertara.joya.core.kernel.support.Internal;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Objects;
 import java.util.OptionalInt;
 
 /**
- * 事务会话公共支撑组件（供 {@link TxConnection}、{@code SpringTxSession} 及 {@link TxImpl} 组合复用）：
+ * 事务会话公共支撑组件（框架内部跨模块复用，供 {@link TxConnection}、{@code SpringTxSession} 及 {@link TxImpl} 组合）：
  * <ul>
  *   <li><b>所有者线程独占守卫（不变量 I9）</b>：统一在跨线程访问时快速失败；</li>
  *   <li><b>单调时钟截止时间与语句级超时换算</b>：使用 {@code hasDeadline} 与二补数差值比较规避 {@code System.nanoTime()} 回绕及 {@code 0L} 哨兵碰撞，
@@ -19,6 +22,7 @@ import java.util.OptionalInt;
  *
  * @param <S> 底层保存点句柄类型
  */
+@Internal
 public final class TxSessionSupport<S> {
 
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
@@ -110,12 +114,14 @@ public final class TxSessionSupport<S> {
         return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, secs));
     }
 
-    public static OptionalInt resolveDefaultQueryTimeout(ExecutionKernel rootKernel) {
-        OptionalInt providerTimeout = rootKernel.connections().queryTimeoutSeconds();
+    public static OptionalInt resolveDefaultQueryTimeout(ConnectionProvider connections, JoyaSettings settings) {
+        Objects.requireNonNull(connections, "connections must not be null");
+        Objects.requireNonNull(settings, "settings must not be null");
+        OptionalInt providerTimeout = connections.queryTimeoutSeconds();
         if (providerTimeout != null && providerTimeout.isPresent()) {
             return providerTimeout;
         }
-        int configuredTimeout = rootKernel.executionOptions().queryTimeoutSeconds();
+        int configuredTimeout = settings.queryTimeoutSeconds();
         return configuredTimeout > 0 ? OptionalInt.of(configuredTimeout) : OptionalInt.empty();
     }
 

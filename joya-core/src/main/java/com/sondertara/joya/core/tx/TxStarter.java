@@ -1,6 +1,7 @@
 package com.sondertara.joya.core.tx;
 
 import com.sondertara.joya.core.kernel.ExecutionKernel;
+import com.sondertara.joya.core.kernel.support.Internal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,6 +33,7 @@ public final class TxStarter {
     private final TxEngine txEngine;
     private final TxOptions options;
 
+    @Internal
     public TxStarter(ExecutionKernel kernel, TxEngine txEngine, TxOptions options) {
         this.kernel = Objects.requireNonNull(kernel, "kernel must not be null");
         this.txEngine = Objects.requireNonNull(txEngine, "txEngine must not be null");
@@ -73,9 +75,13 @@ public final class TxStarter {
      * 死锁 / 序列化失败（SQLState 40001 / 40P01，MySQL 1213 / 1205）时整体重试。
      *
      * <p>{@code maxAttempts} 为<b>最大总尝试次数（含首次执行）</b>：{@code 1} 表示不重试，至少传 {@code 2}
-     * 才会在死锁回滚后重试。仅对 {@link #run} / {@link #call} 生效（调用 {@link #begin()} 且
-     * {@code maxAttempts > 1} 将直接抛出 {@link IllegalStateException}）；在 Spring 中加入外层
-     * {@code @Transactional}（未配 {@link #requiresNew()}）时不会重放事务体。
+     * 才会在死锁回滚后重试。仅对根物理事务上的 {@link #run} / {@link #call} 生效：
+     * <ul>
+     *   <li>调用 {@link #begin()} 且 {@code maxAttempts > 1} 将直接抛出 {@link IllegalStateException}；</li>
+     *   <li>在 Spring 中加入外层 {@code @Transactional} 且未配 {@link #requiresNew()} 时，{@code maxAttempts > 1}
+     *       将直接 Fail-Fast 抛出 {@link TxException}（需改用 {@link #requiresNew()} 开启独立物理事务重试，
+     *       或将根事务与重试上移至最外层入口并向下传递 {@code DataOps}）。</li>
+     * </ul>
      * 每次重试开启全新的 {@link Tx} 实例重跑闭包，期间注册的 {@link Tx#afterCompletion} 仅在最终尝试完成时触发一次。
      */
     public TxStarter retryOnDeadlock(int maxAttempts) {
@@ -104,7 +110,7 @@ public final class TxStarter {
 
     /** 由引擎开启物理会话，并统一包装为唯一的 {@link Tx} 实现 {@link TxImpl}。 */
     private TxImpl open() {
-        TxSession session = txEngine.open(kernel, options);
+        TxSession session = txEngine.open(kernel.connections(), kernel.settings(), options);
         try {
             return new TxImpl(kernel, session);
         } catch (Throwable wrapFailure) {
@@ -163,7 +169,7 @@ public final class TxStarter {
                         continue;
                     }
                     log.warn("Skipping deadlock retry (attempt={}/{}) because physical rollback was not "
-                                    + "confirmed (outcome={}; joining an outer transaction requires requiresNew() to retry).",
+                                    + "confirmed (outcome={}).",
                             attempt, maxAttempts, tx.outcome());
                 }
                 tx.fireCompletionCallbacks();

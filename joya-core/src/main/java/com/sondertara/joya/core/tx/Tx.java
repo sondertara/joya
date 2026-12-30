@@ -3,9 +3,11 @@ package com.sondertara.joya.core.tx;
 import com.sondertara.joya.core.DataOps;
 import com.sondertara.joya.core.EntityOps;
 import com.sondertara.joya.core.SqlOps;
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.query.dsl.Query;
 
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * 事务句柄 —— <b>显式值，不是环境态</b>（不变量 I1）。
@@ -40,6 +42,16 @@ public interface Tx extends DataOps, AutoCloseable {
     /** 本事务上的裸 SQL 视图。 */
     @Override
     SqlOps sql(String sql, Object... args);
+
+    /**
+     * 在当前事务上派生局部改写 {@link JoyaSettings} 的受限 {@link DataOps} 视图。
+     *
+     * <p>有意返回 {@link DataOps} 而非 {@link Tx}：派生视图共享当前事务的连接、状态与所有者线程守卫，
+     * 但不暴露 {@link #commit()} / {@link #rollback()} / {@link #close()} 等生命周期控制方法，
+     * 防止下游数据访问代码误终结事务；事务级控制请继续通过原 {@code Tx} 句柄调用。
+     */
+    @Override
+    DataOps withSettings(UnaryOperator<JoyaSettings> customizer);
 
     /**
      * 保存点子事务：内层失败只回滚到保存点，<b>不</b>标记全局仅回滚，外层可继续并提交。

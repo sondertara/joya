@@ -1,5 +1,6 @@
 package com.sondertara.joya.core.kernel.statement;
 
+import com.sondertara.joya.core.config.JoyaSettings;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Collection;
@@ -13,26 +14,41 @@ import java.util.Map;
  *   <li>跳过单行注释（{@code --} / MySQL {@code #}）、块注释（含 PostgreSQL 嵌套块注释）、
  *       单/双/反引号字面量或标识符、SQL Server {@code [...]} 与 PostgreSQL {@code $tag$...$tag$}；</li>
  *   <li>原样保留 PostgreSQL {@code ::type} 类型转换与 {@code :=} 赋值运算符；</li>
- *   <li>支持 {@link Collection} 展开为 {@code ?, ?, ...}（拒绝空集合与超过 {@value #MAX_COLLECTION_SIZE} 个元素）；</li>
+ *   <li>支持 {@link Collection} 展开为 {@code ?, ?, ...}（拒绝空集合与超过 {@code maxCollectionSize} 个元素，
+ *       默认上限取自 {@link JoyaSettings#DEFAULT_MAX_IN_CLAUSE_SIZE}）；</li>
  *   <li>严禁与位置占位符 {@code ?} 混用，参数缺失时快速失败（允许显式绑定 {@code null} 值）。</li>
  * </ul>
  */
 public final class NamedSqlCompiler {
 
-    public static final int MAX_COLLECTION_SIZE = 1000;
+    public static final int MAX_COLLECTION_SIZE = JoyaSettings.DEFAULT_MAX_IN_CLAUSE_SIZE;
 
     private NamedSqlCompiler() {
     }
 
     /**
-     * 编译含命名参数的 SQL 为标准 {@link SqlStatement}。
+     * 编译含命名参数的 SQL 为标准 {@link SqlStatement}（使用默认集合展开上限 {@value #MAX_COLLECTION_SIZE}）。
      */
     public static SqlStatement compile(String sql,
                                        @Nullable Map<String, ?> params,
                                        @Nullable Operation operation,
                                        @Nullable DbType dbType) {
+        return compile(sql, params, operation, dbType, MAX_COLLECTION_SIZE);
+    }
+
+    /**
+     * 编译含命名参数的 SQL 为标准 {@link SqlStatement}，并按 {@code maxCollectionSize} 约束集合展开上限（必须大于 {@code 0}）。
+     */
+    public static SqlStatement compile(String sql,
+                                       @Nullable Map<String, ?> params,
+                                       @Nullable Operation operation,
+                                       @Nullable DbType dbType,
+                                       int maxCollectionSize) {
         if (sql == null || sql.isBlank()) {
             throw new IllegalArgumentException("sql must not be null or blank");
+        }
+        if (maxCollectionSize <= 0) {
+            throw new IllegalArgumentException("maxCollectionSize must be positive: " + maxCollectionSize);
         }
         Map<String, ?> effectiveParams = params == null ? Map.of() : params;
         Operation effectiveOp = operation == null ? Operation.SELECT : operation;
@@ -116,7 +132,7 @@ public final class NamedSqlCompiler {
                             end++;
                         }
                         String name = sql.substring(i + 1, end);
-                        appendNamedParameter(name, effectiveParams, out, paramList);
+                        appendNamedParameter(name, effectiveParams, maxCollectionSize, out, paramList);
                         i = end;
                         continue;
                     }
@@ -138,6 +154,7 @@ public final class NamedSqlCompiler {
 
     private static void appendNamedParameter(String name,
                                              Map<String, ?> params,
+                                             int maxCollectionSize,
                                              StringBuilder out,
                                              SqlParameterList paramList) {
         if (!params.containsKey(name)) {
@@ -148,10 +165,10 @@ public final class NamedSqlCompiler {
             if (col.isEmpty()) {
                 throw new IllegalArgumentException("Named SQL collection parameter :" + name + " must not be empty");
             }
-            if (col.size() > MAX_COLLECTION_SIZE) {
+            if (col.size() > maxCollectionSize) {
                 throw new IllegalArgumentException(
                         "Named SQL collection parameter :" + name + " exceeds max expansion size "
-                                + MAX_COLLECTION_SIZE + ": " + col.size());
+                                + maxCollectionSize + ": " + col.size());
             }
             int idx = 0;
             for (Object elem : col) {

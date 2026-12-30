@@ -1,12 +1,13 @@
 package com.sondertara.joya.core.kernel;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.core.kernel.connection.ConnectionCallback;
 import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
 import com.sondertara.joya.core.kernel.dialect.Dialect;
 import com.sondertara.joya.core.kernel.dialect.DialectStrategy;
 import com.sondertara.joya.core.kernel.error.SqlExceptionTranslator;
 import com.sondertara.joya.core.kernel.executor.BatchSlice;
-import com.sondertara.joya.core.kernel.executor.ExecutionOptions;
 import com.sondertara.joya.core.kernel.executor.Executor;
 import com.sondertara.joya.core.kernel.executor.Executors;
 import com.sondertara.joya.core.kernel.executor.ResultSetExtractor;
@@ -29,7 +30,7 @@ import com.sondertara.joya.core.kernel.statement.Operation;
 import com.sondertara.joya.core.kernel.statement.SqlParameter;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.statement.TableRef;
-import com.sondertara.joya.core.naming.NamingPolicy;
+import com.sondertara.joya.core.kernel.support.Internal;
 import org.jspecify.annotations.Nullable;
 
 import java.io.Reader;
@@ -51,6 +52,7 @@ import java.util.stream.Stream;
  *   <li>不感知事务：连接来源由 {@link ConnectionProvider} 决定；事务视图通过 {@link #bind(ConnectionProvider)} 派生。</li>
  * </ul>
  */
+@Internal
 public final class ExecutionKernel {
 
     private final Config config;
@@ -58,8 +60,7 @@ public final class ExecutionKernel {
     private final ExecutionObserver observer;
     private final ConnectionProvider connections;
     private final DialectStrategy dialectStrategy;
-    private final ExecutionOptions executionOptions;
-    private final NamingPolicy namingPolicy;
+    private final JoyaSettings settings;
     private final RowMapperFactory rowMapperFactory;
     private final Executor executor;
 
@@ -68,8 +69,7 @@ public final class ExecutionKernel {
             List<SqlExecutionListener> executionListeners,
             ConnectionProvider connections,
             DialectStrategy dialectStrategy,
-            ExecutionOptions executionOptions,
-            NamingPolicy namingPolicy,
+            JoyaSettings settings,
             RowMapperFactory rowMapperFactory,
             SqlExceptionTranslator exceptionTranslator,
             Executor.Factory executorFactory,
@@ -80,14 +80,13 @@ public final class ExecutionKernel {
                 List<SqlExecutionListener> executionListeners,
                 ConnectionProvider connections,
                 DialectStrategy dialectStrategy,
-                ExecutionOptions executionOptions,
-                NamingPolicy namingPolicy,
+                JoyaSettings settings,
                 RowMapperFactory rowMapperFactory,
                 SqlExceptionTranslator exceptionTranslator,
                 Executor.Factory executorFactory
         ) {
-            this(rewriters, executionListeners, connections, dialectStrategy, executionOptions,
-                    namingPolicy, rowMapperFactory, exceptionTranslator, executorFactory, null);
+            this(rewriters, executionListeners, connections, dialectStrategy, settings,
+                    rowMapperFactory, exceptionTranslator, executorFactory, null);
         }
 
         public Config {
@@ -95,12 +94,11 @@ public final class ExecutionKernel {
             executionListeners = executionListeners == null ? List.of() : List.copyOf(executionListeners);
             connections = Objects.requireNonNull(connections, "connections must not be null");
             dialectStrategy = Objects.requireNonNull(dialectStrategy, "dialectStrategy must not be null");
-            executionOptions = executionOptions == null ? ExecutionOptions.DEFAULT : executionOptions;
-            if (executionOptions.queryTimeoutSeconds() > 0
+            settings = settings == null ? JoyaSettings.DEFAULT : settings;
+            if (settings.queryTimeoutSeconds() > 0
                     && !connections.managesStreamLifecycle()) {
-                connections = connections.withQueryTimeoutSeconds(executionOptions.queryTimeoutSeconds());
+                connections = connections.withQueryTimeoutSeconds(settings.queryTimeoutSeconds());
             }
-            namingPolicy = namingPolicy == null ? NamingPolicy.DEFAULT : namingPolicy;
             rowMapperFactory = rowMapperFactory == null ? RowMapperFactory.DEFAULT : rowMapperFactory;
             exceptionTranslator = exceptionTranslator == null ? SqlExceptionTranslator.DEFAULT : exceptionTranslator;
             executorFactory = executorFactory == null ? Executors.JDBC : executorFactory;
@@ -112,10 +110,9 @@ public final class ExecutionKernel {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.connections = config.connections();
         this.dialectStrategy = config.dialectStrategy();
-        this.executionOptions = config.executionOptions();
-        this.namingPolicy = config.namingPolicy();
+        this.settings = config.settings();
         this.rowMapperFactory = config.rowMapperFactory();
-        this.preparer = new StatementPreparer(config.rewriters(), dialectStrategy, connections, namingPolicy);
+        this.preparer = new StatementPreparer(config.rewriters(), dialectStrategy, connections, settings);
         this.observer = new ExecutionObserver(config.executionListeners(), config.clientName());
         this.executor = Objects.requireNonNull(
                 config.executorFactory().create(connections, config.exceptionTranslator()),
@@ -128,8 +125,7 @@ public final class ExecutionKernel {
                 observer.listeners(),
                 Objects.requireNonNull(provider, "provider must not be null"),
                 dialectStrategy,
-                executionOptions,
-                namingPolicy,
+                settings,
                 rowMapperFactory,
                 config.exceptionTranslator(),
                 config.executorFactory(),
@@ -137,19 +133,17 @@ public final class ExecutionKernel {
         ));
     }
 
-    public ExecutionKernel withSettings(ExecutionOptions newExecutionOptions, NamingPolicy newNamingPolicy) {
-        ExecutionOptions effectiveOptions = newExecutionOptions == null ? executionOptions : newExecutionOptions;
-        NamingPolicy effectiveNaming = newNamingPolicy == null ? namingPolicy : newNamingPolicy;
-        ConnectionProvider updatedConnections = effectiveOptions.queryTimeoutSeconds() == executionOptions.queryTimeoutSeconds()
+    public ExecutionKernel withSettings(JoyaSettings newSettings) {
+        JoyaSettings effective = newSettings == null ? settings : newSettings;
+        ConnectionProvider updatedConnections = effective.queryTimeoutSeconds() == settings.queryTimeoutSeconds()
                 ? connections
-                : connections.withQueryTimeoutSeconds(effectiveOptions.queryTimeoutSeconds());
+                : connections.withQueryTimeoutSeconds(effective.queryTimeoutSeconds());
         return new ExecutionKernel(new Config(
                 preparer.rewriters(),
                 observer.listeners(),
                 updatedConnections,
                 dialectStrategy,
-                effectiveOptions,
-                effectiveNaming,
+                effective,
                 rowMapperFactory,
                 config.exceptionTranslator(),
                 config.executorFactory(),
@@ -495,12 +489,12 @@ public final class ExecutionKernel {
         return dialectStrategy.peek();
     }
 
-    public ExecutionOptions executionOptions() {
-        return executionOptions;
+    public JoyaSettings settings() {
+        return settings;
     }
 
     public NamingPolicy namingPolicy() {
-        return namingPolicy;
+        return settings.namingPolicy();
     }
 
     public boolean hasRewriters() {

@@ -10,7 +10,7 @@ import com.sondertara.joya.core.kernel.statement.ParameterBinder;
 import com.sondertara.joya.core.kernel.statement.SqlFormatUtils;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.metadata.LocalTableMetaCache;
-import com.sondertara.joya.core.naming.NamingPolicy;
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.core.query.PageResult;
 import com.sondertara.joya.exceptions.DbException;
 import org.h2.jdbcx.JdbcDataSource;

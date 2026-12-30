@@ -1,11 +1,12 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.NamingPolicy;
+import com.sondertara.joya.core.config.QuoteStyle;
 import com.sondertara.joya.core.metadata.LocalTableMetaCache;
-import com.sondertara.joya.core.naming.NamingPolicy;
 import com.sondertara.joya.core.kernel.statement.DbType;
 import com.sondertara.joya.core.kernel.dialect.Dialect;
 import com.sondertara.joya.core.kernel.dialect.PaginationStyle;
-import com.sondertara.joya.core.kernel.dialect.QuoteStyle;
 import com.sondertara.joya.core.kernel.statement.SqlRenderer;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.metadata.EntityMetadataContext;
@@ -135,7 +136,8 @@ class SqlGoldenTest {
             cols.add(col);
             vals.add(v);
         }
-        return SqlRenderer.render(EntityStatements.insertAst(meta, cols, vals, policy), policy);
+        return SqlRenderer.render(EntityStatements.insertAst(meta, cols, vals, policy),
+                JoyaSettings.DEFAULT.withNamingPolicy(policy));
     }
 
     private static void check(String name, SqlStatement stmt, String expectedSql, String expectedArgs) {
@@ -203,12 +205,12 @@ class SqlGoldenTest {
                 "SELECT t0.OrderNo, t0.Amount FROM t_order t0",
                 "[]");
 
-        NamingPolicy upperPolicy = new NamingPolicy(10, true, true);
+        NamingPolicy upperPolicy = new NamingPolicy(true, true);
         check("select_upper",
                 SqlRenderer.render(
                         EntityStatements.selectColumnsAst(meta(User.class),
                                 new WhereCriterion().eq(User::getId, 1L), null, upperPolicy),
-                        upperPolicy),
+                        JoyaSettings.DEFAULT.withNamingPolicy(upperPolicy)),
                 "SELECT * FROM T_USER t0 WHERE t0.ID = ?",
                 "[1]");
     }
@@ -308,7 +310,7 @@ class SqlGoldenTest {
         check("insert_upper",
                 renderInsert(User.class,
                         values("id", 1L, "dept_id", 2L, "name", "alice", "email", "a@b.c", "age", 20), false,
-                        new NamingPolicy(10, true, true)),
+                        new NamingPolicy(true, true)),
                 "INSERT INTO T_USER (ID, DEPT_ID, NAME, EMAIL, AGE) VALUES (?, ?, ?, ?, ?)",
                 "[1, 2, alice, a@b.c, 20]");
 
@@ -321,19 +323,19 @@ class SqlGoldenTest {
         check("update_where",
                 SqlRenderer.render(UpdatePlan.buildExplicitAst(meta(User.class),
                         values("name", "bob", "age", 30),
-                        new WhereCriterion().eq(User::getId, 9L), false, plain), plain),
+                        new WhereCriterion().eq(User::getId, 9L), false, plain), JoyaSettings.DEFAULT),
                 "UPDATE t_user SET name = ?, age = ? WHERE id = ?",
                 "[bob, 30, 9]");
 
         check("delete_where",
                 SqlRenderer.render(EntityStatements.deleteAst(meta(User.class),
-                        new WhereCriterion().eq(User::getId, 9L), false, plain), plain),
+                        new WhereCriterion().eq(User::getId, 9L), false, plain), JoyaSettings.DEFAULT),
                 "DELETE FROM t_user WHERE id = ?",
                 "[9]");
 
         check("delete_allow_all",
                 SqlRenderer.render(EntityStatements.deleteAst(meta(User.class),
-                        null, true, plain), plain),
+                        null, true, plain), JoyaSettings.DEFAULT),
                 "DELETE FROM t_user",
                 "[]");
 

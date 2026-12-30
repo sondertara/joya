@@ -1,9 +1,10 @@
 # Joya
 
-> Lightweight ORM, type-safe fluent SQL DSL, and explicit value-based transaction engine for modern Java (JDK 17+ / Spring Boot 3). Zero `ThreadLocal` transaction context; no Hibernate or Spring Data JPA required.
+> Lightweight ORM, type-safe fluent SQL DSL, and explicit value-based transaction engine for modern Java (JDK 17+ / Spring Boot 4 & 3). Zero `ThreadLocal` transaction context; no Hibernate or Spring Data JPA required.
 
-- Maven Central (Spring Boot 3): `com.sondertara.joya:joya-spring-boot-starter:1.2.1` (includes `spring-boot-starter-jdbc` and `jakarta.persistence-api`)
-- Maven Central (Pure Java): `com.sondertara.joya:joya-core:1.2.1`
+- Maven Central (Spring Boot 4): `com.sondertara.joya:joya-spring-boot-starter:1.3.0` (includes `spring-boot-starter-jdbc` and `jakarta.persistence-api`; for `@JoyaTest` also add `spring-boot-starter-jdbc-test` in `test` scope)
+- Maven Central (Spring Boot 3): `com.sondertara.joya:joya-spring-boot3-starter:1.3.0` (mutually exclusive with `joya-spring-boot-starter`; do NOT add both, and do NOT depend directly on internal `joya-spring-boot-support`)
+- Maven Central (Pure Java): `com.sondertara.joya:joya-core:1.3.0`
 - Package root: `com.sondertara.joya.core`
 - Bundled in JARs at: `META-INF/joya/llms.txt` (both main JAR and `-sources.jar`)
 
@@ -25,12 +26,13 @@ Do NOT apply MyBatis-Plus, Hibernate, or Spring Data JPA assumptions to Joya:
 
 1. **Strict non-null predicates by default**: `WhereCriterion` methods (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `between`, `contains`, `in`, `notIn`) throw `IllegalArgumentException` on `null` or empty collections. For optional dynamic filters, explicitly use `eqIfPresent`, `neIfPresent`, `ltIfPresent`, `lteIfPresent`, `gtIfPresent`, `gteIfPresent`, `containsIfNotBlank`, `inIfNotEmpty`, `notInIfNotEmpty`, or `isNull` / `isNotNull`.
 2. **0-based pagination**: `PageRequest.of(0, 10)` is the FIRST page (never 1-based). Use `PageResult#items()`, `total()`, `page()`, `size()`, `map(...)`.
-3. **Explicit `Tx` value, never `ThreadLocal`**: Inside `joya.tx(tx -> ...)`, ALWAYS call methods on `tx`, NOT the outer `joya` (calling `joya` executes outside the explicit JDBC transaction). NEVER pass a `Tx` instance across threads (e.g. `ForkJoinPool` / `CompletableFuture`); `Tx` enforces an owner-thread guard and fails fast. Share `JoyaClient` across threads instead.
+3. **Explicit `Tx` value, never `ThreadLocal`**: Inside `joya.tx(tx -> ...)`, ALWAYS call methods on `tx`, NOT the outer `joya` (calling `joya` executes outside the explicit JDBC transaction). NEVER pass a `Tx` instance across threads (e.g. `ForkJoinPool` / `CompletableFuture`); `Tx` enforces an owner-thread guard and fails fast. Share `JoyaClient` across threads instead. `tx.withSettings(...)` returns a scoped `DataOps` view (intentionally omitting `commit`/`rollback`/`close`). Inside an outer Spring `@Transactional`, calling `joya.tx().retryOnDeadlock(N)` (`N > 1`) fails fast with `TxException`; add `.requiresNew().retryOnDeadlock(N)` or move retry to the outermost root transaction.
 4. **No accidental full-table UPDATE / DELETE**: `db.of(Entity.class).update()` and `.delete()` require a non-empty `where(...)`. Full-table mutations require explicit `.allowAll()`.
 5. **Standard JPA annotations only**: Use `jakarta.persistence.*` or `javax.persistence.*` (`@Entity`, `@Table`, `@Id`, `@Column`, `@Transient`, `@Convert(converter = ...)`, `@Version`). There is NO `@TableName`, `@TableField`, `@FieldAlias`, or `TypedConverter`.
 6. **`@Version` optimistic locking**: Supports `short`/`Short`/`int`/`Integer`/`long`/`Long`. `insert` auto-initializes `null` to `0`; `update`/`patch`/`updateAll`/`patchAll`/`delete(entity)`/`deleteAll(entities)` enforce `WHERE pk = ? AND version = ?` and throw `OptimisticLockException` on conflict. `deleteById`/`deleteByIds` remain forced primary-key deletes.
-7. **`SqlOps#value(Class)` returns `Optional<T>`**: Unwrap with `.orElse(...)` or `.orElseThrow()`. Do not mix positional `?` args with named `.bind("name", val)` on the same `SqlOps`.
+7. **`SqlOps#value(Class)` returns `Optional<T>`**: Unwrap with `.orElse(...)` or `.orElseThrow()`. Do not mix positional `?` args with named `.bind("name", val)` on the same `SqlOps`, and do not pass pre-bound positional/named args into `batch(...)`/`batchResult(...)`. Numbered `?1`/`?2` placeholders (in `sql`, `WhereCriterion#addCondition`, `EntityUpdate#setExpr`, `Exprs#raw`) allow reordering/reuse, forbid mixing with `?`, and fail fast if any argument is unused.
 8. **Static expression helpers**: Import `static com.sondertara.joya.core.query.dsl.Exprs.*;` for `col`, `max`, `min`, `sum`, `avg`, `count`, `countDistinct`, `raw`.
+9. **Config package & query branching (`1.3.0`)**: Import `JoyaSettings`, `NamingPolicy`, `TableNameResolver`, and `QuoteStyle` from `com.sondertara.joya.core.config.*` (there is NO `ExecutionOptions` or `core.naming.*`). All `JoyaSettings` numeric bounds fail fast (`queryTimeoutSeconds >= 0`, `batchSize / maxInClauseSize / maxJoinTable > 0`). Branch queries explicitly via `query.copy()`, and attach offline `Query.of(Entity.class)` templates via `db.from(query)` (there is NO public `Query` constructor or `Query#bind`).
 
 ## Minimal Idiomatic Examples
 
@@ -42,6 +44,7 @@ JoyaClient joya = JoyaClient.create(dataSource);
 DataOps shortTimeoutOps = joya.withSettings(s -> s.toBuilder()
     .queryTimeoutSeconds(3)
     .batchSize(500)
+    .maxInClauseSize(500)
     .build());
 ```
 
@@ -167,7 +170,7 @@ Optional<String> email = joya.sql("SELECT email FROM t_user WHERE id = :id")
     .value(String.class);
 ```
 
-### 6. Zero-Scan `JoyaMapper` & Spring Boot 3 Multi-DataSource
+### 6. Zero-Scan `JoyaMapper` & Spring Boot 4 / 3 Multi-DataSource
 
 ```java
 public interface UserMapper extends JoyaMapper<User> {
@@ -180,12 +183,14 @@ public interface UserMapper extends JoyaMapper<User> {
 Optional<User> u = joya.mapper(UserMapper.class).findByEmail("a@b.com");
 ```
 
-Spring Boot 3 (`application.yml`):
+Spring Boot 4 / 3 (`application.yml`):
 
 ```yaml
 joya:
   sql-log: true
   slow-sql-threshold-ms: 500
+  batch-size: 1000
+  max-in-clause-size: 1000      # single IN/NOT IN & named collection cap / chunk step
   primary:
     use-spring: true            # default: reuse spring.datasource & participate in @Transactional
   datasources:
@@ -194,6 +199,7 @@ joya:
       username: root
       password: secret
       expose-transaction-manager: true   # exposes @Qualifier("order") orderTransactionManager
+      # use pool-properties (pool-agnostic, not hikari) for extra pool settings
   observation:
     enabled: true               # bridges Micrometer ObservationRegistry when present
 ```

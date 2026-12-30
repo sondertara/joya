@@ -209,7 +209,7 @@ final class InsertPlan<T> {
             }
             batchRows.add(values);
         }
-        int batchSize = kernel.executionOptions().batchSize();
+        int batchSize = kernel.settings().batchSize();
         BatchAstStatement batch = EntityStatements.insertBatchAst(
                 meta, columns, batchRows, kernel.namingPolicy(), batchSize, wantKeys);
         BatchSlice slice = kernel.batchExecute(batch);

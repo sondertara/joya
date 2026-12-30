@@ -69,7 +69,7 @@ class KernelIntegrationTest {
                 List.of(),
                 List.of(listener),
                 new DataSourceConnectionProvider(ds, 0),
-                com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(ds), null, null, null, null, null));
+                com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(ds), null, null, null, null));
     }
 
     @Test
@@ -241,7 +241,7 @@ class KernelIntegrationTest {
                 List.of(listener),
                 new DataSourceConnectionProvider(dataSource, 0),
                 DialectStrategy.cached(dataSource),
-                null, null, null, null, recordingFactory));
+                null, null, null, recordingFactory));
 
         // 1a. H2 (LIMIT_OFFSET) 深分页 queryLimit
         h2Kernel.queryLimit(SqlStatement.select("SELECT id, name FROM t_user ORDER BY id"),
@@ -305,7 +305,7 @@ class KernelIntegrationTest {
                 List.of(listener),
                 new DataSourceConnectionProvider(dataSource, 0),
                 DialectStrategy.fixed(Dialect.SQLSERVER),
-                null, null, null, null, noOpSelectFactory));
+                null, null, null, noOpSelectFactory));
         sqlServerKernel.queryLimit(SqlStatement.select("SELECT id, name FROM t_user ORDER BY id"),
                 new MapRowMapper(), 1_000_000L, 20L);
         SqlExecutionContext deepMsSql = beforeContexts.get(0);
@@ -334,7 +334,7 @@ class KernelIntegrationTest {
                 }),
                 new DataSourceConnectionProvider(dataSource, 0),
                 DialectStrategy.fixed(Dialect.HIVE),
-                null, null, null, null, noOpSelectFactory));
+                null, null, null, noOpSelectFactory));
         assertThrows(UnsupportedOperationException.class,
                 () -> hiveKernel.queryLimit(SqlStatement.select("SELECT id FROM t_user"), new MapRowMapper(), 0L, 10L));
         assertEquals(List.of(), errorEvents, "不支持分页的方言应在进入观测器前直接 Fail-Fast");
@@ -361,7 +361,7 @@ class KernelIntegrationTest {
         DataSourceConnectionProvider base = new DataSourceConnectionProvider(dataSource, 0);
         ExecutionKernel tpl = new ExecutionKernel(new ExecutionKernel.Config(
                 List.of(), List.of(),
-                base, com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null, factory));
+                base, com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, factory));
 
         tpl.queryList(SqlStatement.select("SELECT id FROM t_user WHERE id = 1"), new MapRowMapper());
         assertTrue(calls.contains("queryList"), "查询必须经过可替换的 Executor 端口: " + calls);

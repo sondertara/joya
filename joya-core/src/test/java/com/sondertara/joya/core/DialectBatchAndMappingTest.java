@@ -1,10 +1,11 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.QuoteStyle;
 import com.sondertara.joya.core.mapper.JoyaMapper;
 import com.sondertara.joya.core.kernel.statement.DbType;
 import com.sondertara.joya.core.kernel.dialect.Dialect;
 import com.sondertara.joya.core.kernel.dialect.PaginationStyle;
-import com.sondertara.joya.core.kernel.dialect.QuoteStyle;
 import com.sondertara.joya.core.kernel.statement.Operation;
 import com.sondertara.joya.core.kernel.statement.ParameterBinder;
 import com.sondertara.joya.core.kernel.statement.ParameterSource;
@@ -867,7 +868,7 @@ class DialectBatchAndMappingTest {
                         com.sondertara.joya.core.query.criterion.WhereCriterion.create().eq(SchemaScopedAudit::getId, 1L),
                         null,
                         quotedSettings.namingPolicy()),
-                quotedSettings.namingPolicy());
+                quotedSettings);
         assertEquals("SELECT * FROM `sec_schema`.`t_audit` t0 WHERE t0.`id` = ?", quotedSelect.sql());
 
         // 7. UpsertPlanner.saveAll 批次内重复主键显式报错，拒绝静默覆盖

@@ -432,7 +432,7 @@ class AliasAndColumnCompareTest {
                         userMeta,
                         null,
                         java.util.Set.of("1; DROP TABLE t_user --"),
-                        com.sondertara.joya.core.naming.NamingPolicy.DEFAULT));
+                        com.sondertara.joya.core.config.NamingPolicy.DEFAULT));
 
         // 1.5-1: underlineColumn 与 stripTableAlias 跳过字符串字面量
         assertEquals(

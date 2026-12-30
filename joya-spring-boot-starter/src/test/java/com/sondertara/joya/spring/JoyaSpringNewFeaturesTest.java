@@ -4,7 +4,7 @@ import com.sondertara.joya.core.JoyaClient;
 import com.sondertara.joya.core.kernel.executor.Executor;
 import com.sondertara.joya.core.kernel.executor.JdbcExecutor;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
-import com.sondertara.joya.core.naming.TableNameResolver;
+import com.sondertara.joya.core.config.TableNameResolver;
 import com.sondertara.joya.spring.autoconfigure.JoyaClientCustomizer;
 import com.sondertara.joya.spring.autoconfigure.JoyaClientRegistry;
 import com.sondertara.joya.spring.support.SpringSqlExceptionTranslator;
@@ -14,11 +14,11 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.config.BeanDefinition;
-import org.springframework.boot.actuate.health.CompositeHealthContributor;
-import org.springframework.boot.actuate.health.HealthContributor;
-import org.springframework.boot.actuate.health.HealthIndicator;
-import org.springframework.boot.actuate.health.Status;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.health.contributor.CompositeHealthContributor;
+import org.springframework.boot.health.contributor.HealthContributor;
+import org.springframework.boot.health.contributor.HealthIndicator;
+import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
@@ -678,7 +678,7 @@ class JoyaSpringNewFeaturesTest {
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     JoyaClient joya = context.getBean(JoyaClient.class);
-                    assertEquals(7, joya.settings().executionOptions().queryTimeoutSeconds());
+                    assertEquals(7, joya.settings().queryTimeoutSeconds());
 
                     TimeoutSpyConfig.RECORDED_TIMEOUTS.clear();
                     joya.sql("SELECT 1").value(Integer.class);
@@ -736,7 +736,7 @@ class JoyaSpringNewFeaturesTest {
                     OrderQualifierHolder holder = context.getBean(OrderQualifierHolder.class);
                     assertSame(registry.primary(), holder.primaryClient(),
                             "仅自定义带 @Qualifier 的副库客户端时，默认 @Primary 主库客户端不得退让或串库");
-                    assertEquals(77, holder.orderClient().settings().executionOptions().batchSize());
+                    assertEquals(77, holder.orderClient().settings().batchSize());
                     assertFalse(context.containsBean("orderJoyaClient"),
                             "已存在用户定义的 @Qualifier(\"order\") JoyaClient 时应主动退让");
                 });

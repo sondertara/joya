@@ -1,15 +1,26 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.ExecutionKernel;
+import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
 import com.sondertara.joya.core.kernel.statement.SqlRenderer;
+import com.sondertara.joya.core.kernel.support.Internal;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -88,41 +99,59 @@ class ArchitectureGuardTest {
                 "Legacy core.model package must not be reintroduced; use TableScope.ResolvedColumn");
         assertTrue(Files.notExists(corePackage("metadata/EntitySnapshot.java")),
                 "Orphan EntitySnapshot must not be reintroduced; use EntityMetadataContext.snapshotValues");
+        assertTrue(Files.notExists(corePackage("naming")),
+                "Legacy core.naming package must not be reintroduced; use core.config");
+        assertTrue(Files.notExists(corePackage("kernel/executor/ExecutionOptions.java")),
+                "Legacy ExecutionOptions must not be reintroduced; use core.config.JoyaSettings");
+        assertTrue(Files.notExists(corePackage("kernel/dialect/QuoteStyle.java")),
+                "Legacy kernel.dialect.QuoteStyle must not be reintroduced; use core.config.QuoteStyle");
     }
 
     @Test
     void topLevelDataOpsAndSqlOpsMustNotExposeInternalAstTypes() {
-        for (Class<?> facade : List.of(DataOps.class, SqlOps.class, EntityInsert.class, EntityUpdate.class, EntityDelete.class)) {
+        for (Class<?> facade : List.of(
+                DataOps.class,
+                SqlOps.class,
+                EntityOps.class,
+                EntityInsert.class,
+                EntityUpdate.class,
+                EntityDelete.class,
+                com.sondertara.joya.core.query.dsl.Query.class,
+                com.sondertara.joya.core.tx.TxImpl.class)) {
             for (Method method : facade.getDeclaredMethods()) {
                 if (!Modifier.isPublic(method.getModifiers())) {
                     continue;
                 }
                 String ret = method.getReturnType().getName();
-                assertTrue(!ret.contains("AstStatement") && !ret.contains("SqlNode"),
-                        facade.getSimpleName() + " public method must not return internal AST type: " + method);
+                assertTrue(!ret.contains("AstStatement") && !ret.contains("SqlNode") && !ret.contains("ExecutionKernel"),
+                        facade.getSimpleName() + " public method must not expose internal AST/kernel type: " + method);
                 for (Class<?> p : method.getParameterTypes()) {
                     String pn = p.getName();
-                    assertTrue(!pn.contains("AstStatement") && !pn.contains("SqlNode"),
-                            facade.getSimpleName() + " public method must not accept internal AST type: " + method);
+                    assertTrue(!pn.contains("AstStatement") && !pn.contains("SqlNode") && !pn.contains("ExecutionKernel"),
+                            facade.getSimpleName() + " public method must not accept internal AST/kernel type: " + method);
                 }
+            }
+            for (var ctor : facade.getDeclaredConstructors()) {
+                assertTrue(!Modifier.isPublic(ctor.getModifiers()),
+                        facade.getSimpleName() + " must not expose public constructor: " + ctor);
             }
         }
     }
 
     @Test
-    void kernelMayOnlyDependOnKernelNamingUtilsAndExceptions() throws IOException {
+    void kernelMayOnlyDependOnKernelConfigUtilsAndExceptions() throws IOException {
         assertOnlyAllowedImports(corePackage("kernel"), Set.of(
                 "com.sondertara.joya.core.kernel",
-                "com.sondertara.joya.core.naming",
+                "com.sondertara.joya.core.config",
                 "com.sondertara.joya.utils",
                 "com.sondertara.joya.exceptions"
         ));
     }
 
     @Test
-    void namingMayNotDependOnAnyOtherProjectPackage() throws IOException {
-        assertOnlyAllowedImports(corePackage("naming"), Set.of(
-                "com.sondertara.joya.core.naming"
+    void configMayNotDependOnAnyOtherProjectPackage() throws IOException {
+        assertOnlyAllowedImports(corePackage("config"), Set.of(
+                "com.sondertara.joya.core.config"
         ));
     }
 
@@ -139,7 +168,7 @@ class ArchitectureGuardTest {
     void metadataMayNotDependOnQueryOrKernel() throws IOException {
         assertOnlyAllowedImports(corePackage("metadata"), Set.of(
                 "com.sondertara.joya.core.metadata",
-                "com.sondertara.joya.core.naming",
+                "com.sondertara.joya.core.config",
                 "com.sondertara.joya.core.function",
                 "com.sondertara.joya.utils",
                 "com.sondertara.joya.exceptions"
@@ -244,8 +273,8 @@ class ArchitectureGuardTest {
                 "com.sondertara.joya.core.DataOps",
                 "com.sondertara.joya.core.DataOpsSupport",
                 "com.sondertara.joya.core.EntityOps",
-                "com.sondertara.joya.core.JoyaSettings",
                 "com.sondertara.joya.core.SqlOps",
+                "com.sondertara.joya.core.config",
                 "com.sondertara.joya.core.kernel",
                 "com.sondertara.joya.core.query.dsl.Query",
                 "com.sondertara.joya.utils",
@@ -259,7 +288,7 @@ class ArchitectureGuardTest {
                 "com.sondertara.joya.core.jdbc",
                 "com.sondertara.joya.core.function",
                 "com.sondertara.joya.core.metadata",
-                "com.sondertara.joya.core.naming",
+                "com.sondertara.joya.core.config",
                 "com.sondertara.joya.core.kernel",
                 "com.sondertara.joya.utils",
                 "com.sondertara.joya.exceptions"
@@ -272,7 +301,7 @@ class ArchitectureGuardTest {
                 "com.sondertara.joya.core.query",
                 "com.sondertara.joya.core.kernel",
                 "com.sondertara.joya.core.metadata",
-                "com.sondertara.joya.core.naming",
+                "com.sondertara.joya.core.config",
                 "com.sondertara.joya.core.function",
                 "com.sondertara.joya.utils",
                 "com.sondertara.joya.exceptions"
@@ -319,9 +348,138 @@ class ArchitectureGuardTest {
     }
 
     @Test
+    void publicApiMustNotExposeInternalTypes() throws Exception {
+        List<String> violations = new ArrayList<>();
+        Path mainRoot = resolveMainJavaRoot();
+        try (Stream<Path> paths = Files.walk(mainRoot)) {
+            List<Path> javaFiles = paths.filter(p -> p.toString().endsWith(".java")).sorted().toList();
+            for (Path file : javaFiles) {
+                String fileName = file.getFileName().toString();
+                if (fileName.equals("package-info.java") || fileName.equals("module-info.java")) {
+                    continue;
+                }
+                String relative = mainRoot.relativize(file).toString().replace('\\', '/');
+                String className = relative.substring(0, relative.length() - ".java".length()).replace('/', '.');
+                Class<?> topLevel = Class.forName(className, false, JoyaClient.class.getClassLoader());
+                checkPublicApiAgainstInternalTypes(topLevel, violations);
+            }
+        }
+        assertEquals(List.of(), violations,
+                "Non-@Internal public API signatures must not expose @Internal types: " + violations);
+    }
+
+    private static void checkPublicApiAgainstInternalTypes(Class<?> type, List<String> violations) {
+        if (!Modifier.isPublic(type.getModifiers()) || isInternalType(type)) {
+            return;
+        }
+        for (TypeVariable<?> tv : type.getTypeParameters()) {
+            collectInternalTypeReferences(tv, type.getName() + " [typeParam]", violations,
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+        }
+        collectInternalTypeReferences(type.getGenericSuperclass(), type.getName() + " [superclass]", violations,
+                java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+        for (Type iface : type.getGenericInterfaces()) {
+            collectInternalTypeReferences(iface, type.getName() + " [interface]", violations,
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+        }
+        for (Field field : type.getDeclaredFields()) {
+            if (!Modifier.isPublic(field.getModifiers()) || field.isSynthetic() || field.isAnnotationPresent(Internal.class)) {
+                continue;
+            }
+            collectInternalTypeReferences(field.getGenericType(), type.getName() + "#" + field.getName() + " [field]",
+                    violations, java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+        }
+        for (Constructor<?> ctor : type.getDeclaredConstructors()) {
+            if (!Modifier.isPublic(ctor.getModifiers()) || ctor.isSynthetic() || ctor.isAnnotationPresent(Internal.class)) {
+                continue;
+            }
+            for (TypeVariable<?> tv : ctor.getTypeParameters()) {
+                collectInternalTypeReferences(tv, type.getName() + ".<init> [typeParam]", violations,
+                        java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+            }
+            for (Type paramType : ctor.getGenericParameterTypes()) {
+                collectInternalTypeReferences(paramType, type.getName() + ".<init>", violations,
+                        java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+            }
+        }
+        for (Method method : type.getDeclaredMethods()) {
+            if (!Modifier.isPublic(method.getModifiers()) || method.isBridge() || method.isSynthetic()
+                    || method.isAnnotationPresent(Internal.class)) {
+                continue;
+            }
+            String location = type.getName() + "#" + method.getName();
+            for (TypeVariable<?> tv : method.getTypeParameters()) {
+                collectInternalTypeReferences(tv, location + " [typeParam]", violations,
+                        java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+            }
+            collectInternalTypeReferences(method.getGenericReturnType(), location + " [return]", violations,
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+            for (Type paramType : method.getGenericParameterTypes()) {
+                collectInternalTypeReferences(paramType, location + " [param]", violations,
+                        java.util.Collections.newSetFromMap(new IdentityHashMap<>()));
+            }
+        }
+        for (Class<?> nested : type.getDeclaredClasses()) {
+            checkPublicApiAgainstInternalTypes(nested, violations);
+        }
+    }
+
+    private static boolean isInternalType(Class<?> type) {
+        for (Class<?> cur = type; cur != null; cur = cur.getEnclosingClass()) {
+            if (cur.isAnnotationPresent(Internal.class)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void collectInternalTypeReferences(Type type, String location,
+                                                      List<String> violations, Set<Type> visited) {
+        if (type == null || !visited.add(type)) {
+            return;
+        }
+        if (type instanceof Class<?> clazz) {
+            Class<?> component = clazz;
+            while (component.isArray()) {
+                component = component.getComponentType();
+            }
+            if (isInternalType(component)) {
+                violations.add(location + " -> " + component.getName());
+            }
+            return;
+        }
+        if (type instanceof ParameterizedType pt) {
+            collectInternalTypeReferences(pt.getRawType(), location, violations, visited);
+            collectInternalTypeReferences(pt.getOwnerType(), location, violations, visited);
+            for (Type arg : pt.getActualTypeArguments()) {
+                collectInternalTypeReferences(arg, location, violations, visited);
+            }
+            return;
+        }
+        if (type instanceof GenericArrayType gat) {
+            collectInternalTypeReferences(gat.getGenericComponentType(), location, violations, visited);
+            return;
+        }
+        if (type instanceof WildcardType wt) {
+            for (Type upper : wt.getUpperBounds()) {
+                collectInternalTypeReferences(upper, location, violations, visited);
+            }
+            for (Type lower : wt.getLowerBounds()) {
+                collectInternalTypeReferences(lower, location, violations, visited);
+            }
+            return;
+        }
+        if (type instanceof TypeVariable<?> tv) {
+            for (Type bound : tv.getBounds()) {
+                collectInternalTypeReferences(bound, location, violations, visited);
+            }
+        }
+    }
+
+    @Test
     void txEngineSpiMustNotExposeTxFacade() throws NoSuchMethodException {
         Method open = com.sondertara.joya.core.tx.TxEngine.class.getMethod("open",
-                ExecutionKernel.class, com.sondertara.joya.core.tx.TxOptions.class);
+                ConnectionProvider.class, JoyaSettings.class, com.sondertara.joya.core.tx.TxOptions.class);
         assertEquals(com.sondertara.joya.core.tx.TxSession.class, open.getReturnType(),
                 "TxEngine 只产出物理会话；Tx 门面由 TxStarter 统一包装为 TxImpl");
     }
@@ -399,7 +557,7 @@ class ArchitectureGuardTest {
     void allPackagesEnforceClassLevelCycleGuardsExceptCohesiveGroups() throws IOException {
         assertNoClassCycles(corePackage(""));
         assertNoClassCycles(corePackage("metadata"));
-        assertNoClassCycles(corePackage("naming"));
+        assertNoClassCycles(corePackage("config"));
         assertNoClassCycles(corePackage("function"));
         assertNoClassCycles(corePackage("listener"));
         assertNoClassCycles(corePackage("query/criterion"));
@@ -445,30 +603,64 @@ class ArchitectureGuardTest {
                 assertSourceDoesNotContain(file, "com.sondertara.joya.spring", "org.springframework");
             }
         }
-        Path springRoot = Path.of("joya-spring-boot-starter/src/main/java/com/sondertara/joya/spring");
-        if (!Files.isDirectory(springRoot)) {
-            springRoot = Path.of("../joya-spring-boot-starter/src/main/java/com/sondertara/joya/spring");
-        }
-        if (Files.isDirectory(springRoot)) {
-            assertOnlyAllowedImports(springRoot.resolve("support"), Set.of(
+        Path supportRoot = resolveSiblingSpringRoot("joya-spring-boot-support");
+        if (Files.isDirectory(supportRoot)) {
+            assertOnlyAllowedImports(supportRoot.resolve("support"), Set.of(
                     "com.sondertara.joya.spring.support",
                     "com.sondertara.joya.core",
                     "com.sondertara.joya.exceptions",
                     "com.sondertara.joya.utils"
             ));
-            assertNoClassCycles(springRoot.resolve("support"));
-            assertNoClassCycles(springRoot.resolve("autoconfigure"));
-            for (String runtimeSubPkg : List.of("autoconfigure", "support", "mapper", "annotation")) {
-                Path pkgDir = springRoot.resolve(runtimeSubPkg);
-                if (Files.isDirectory(pkgDir)) {
-                    try (Stream<Path> files = Files.walk(pkgDir)) {
-                        for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
-                            assertSourceDoesNotContain(file, "com.sondertara.joya.spring.test");
-                        }
-                    }
+            assertNoClassCycles(supportRoot.resolve("support"));
+            assertNoClassCycles(supportRoot.resolve("autoconfigure"));
+            try (Stream<Path> files = Files.walk(supportRoot)) {
+                for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                    assertSourceDoesNotContain(file,
+                            "com.sondertara.joya.spring.test",
+                            "org.springframework.boot.actuate.",
+                            "org.springframework.boot.health.",
+                            "org.springframework.boot.autoconfigure.jdbc.",
+                            "org.springframework.boot.autoconfigure.transaction.",
+                            "org.springframework.boot.jdbc.autoconfigure.",
+                            "org.springframework.boot.transaction.autoconfigure.");
                 }
             }
         }
+        Path boot3Root = resolveSiblingSpringRoot("joya-spring-boot3-starter");
+        if (Files.isDirectory(boot3Root)) {
+            assertNoClassCycles(boot3Root.resolve("autoconfigure"));
+            try (Stream<Path> files = Files.walk(boot3Root.resolve("autoconfigure"))) {
+                for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                    assertSourceDoesNotContain(file,
+                            "com.sondertara.joya.spring.test",
+                            "org.springframework.boot.health.",
+                            "org.springframework.boot.jdbc.autoconfigure.",
+                            "org.springframework.boot.transaction.autoconfigure.");
+                }
+            }
+        }
+        Path boot4Root = resolveSiblingSpringRoot("joya-spring-boot-starter");
+        if (Files.isDirectory(boot4Root)) {
+            assertNoClassCycles(boot4Root.resolve("autoconfigure"));
+            try (Stream<Path> files = Files.walk(boot4Root.resolve("autoconfigure"))) {
+                for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                    assertSourceDoesNotContain(file,
+                            "com.sondertara.joya.spring.test",
+                            "org.springframework.boot.actuate.health.",
+                            "org.springframework.boot.autoconfigure.jdbc.",
+                            "org.springframework.boot.autoconfigure.transaction.",
+                            "org.springframework.boot.autoconfigure.sql.init.");
+                }
+            }
+        }
+    }
+
+    private static Path resolveSiblingSpringRoot(String moduleName) {
+        Path direct = Path.of(moduleName + "/src/main/java/com/sondertara/joya/spring");
+        if (Files.isDirectory(direct)) {
+            return direct;
+        }
+        return Path.of("../" + moduleName + "/src/main/java/com/sondertara/joya/spring");
     }
 
     /** 同一目录（不含子目录）内的类级循环检测：以简单类名的词边界引用作为依赖边。 */

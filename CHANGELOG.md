@@ -2,12 +2,37 @@
 
 本文件记录 Joya 各版本的架构契约、安全修复与重要行为变更。
 
-## [Unreleased]
+## [1.3.0] - 2026-12-30
 
-### Changed（架构演进）
+### Added（新增能力）
+- **正式支持 Spring Boot 4.x 与跨代共享支撑层拆分（`joya-spring-boot-support` + `joya-spring-boot-starter` [Boot 4] + `joya-spring-boot3-starter` [Boot 3]）**：
+  - 抽取跨代共享模块 `joya-spring-boot-support`（承载 `SpringTxEngine`、`SpringConnectionProvider`、`SpringSqlExceptionTranslator`、`JoyaClientRegistry`、`JoyaClientAssembler`、`JoyaProperties`、`@JoyaMapperScan`、`JoyaObservationExecutionListener` 与共用条件/注册器，内部协作类均标注 `@Internal`，经 `ArchitectureGuardTest` 强制零 Boot 3/4 移包类依赖；业务项目无需直接引入）。
+  - **Breaking（Starter 坐标代际切换）**：`joya-spring-boot-starter` 升级对齐 **Spring Boot 4.x**（适配 Boot 4 模块化包路径与 `@JoyaTest` `optional:` 切片导入；Boot 4 使用 `@JoyaTest` 需在 `test` scope 引入 `spring-boot-starter-jdbc-test`）；新增 `joya-spring-boot3-starter` 承接 **Spring Boot 3.x** 用户。两套 Starter 互斥不可同时引入，原 `1.2.x` Boot 3 用户升级 `1.3.0` 时请将坐标切换为 `joya-spring-boot3-starter`。
+- **可配置的 `IN` 子句上限与分片步长（`maxInClauseSize`，`joya-core` + Spring Starters）**：
+  - `JoyaSettings` 新增 `maxInClauseSize`（默认 `1000`，必须大于 `0`），作为全链路唯一真相源贯穿 `SqlRenderer`（`IN` / `NOT IN` 上限校验与 `chunked` 德摩根分片）、`NamedSqlCompiler`（具名集合展开上限）、`EntityFinder`、`EntityOps` 与 `UpsertPlanner`。
+  - `JoyaClient.Builder` 新增 `maxInClauseSize(int)`；Spring Boot Starter 新增 `joya.max-in-clause-size`、`joya.primary.max-in-clause-size` 与 `joya.datasources[i].max-in-clause-size`。
+- **查询模板显式复制与统一原始 SQL 片段 `?N` 重排（`joya-core`）**：
+  - 新增 `Query.copy()` 显式复制查询分支，取代内部 `fork()`，保证分支互不污染。
+  - 统一 `WhereCriterion.addCondition`、`EntityUpdate.setExpr`、`Exprs.raw` 走 `SqlFormatUtils.normalizeFragment`，支持 `?1`/`?2` 乱序重排与重复引用、禁止与匿名 `?` 混用，并明确补充防 SQL 注入边界 Javadoc。
+
+### Changed（架构演进与 Breaking Changes）
+- **配置底座收敛为独立叶子包 `com.sondertara.joya.core.config`（Breaking）**：
+  - 将 `JoyaSettings`、`NamingPolicy`、`TableNameResolver`、`QuoteStyle` 统一迁移至零内部依赖的 `com.sondertara.joya.core.config` 包，删除冗余的 `ExecutionOptions`、`core.naming.*`、`kernel.dialect.QuoteStyle` 与 `NamingPolicy.maxJoinTable`（收敛到 `JoyaSettings.maxJoinTable`）。
+  - 迁移指引：更新 import 为 `com.sondertara.joya.core.config.{JoyaSettings, NamingPolicy, TableNameResolver, QuoteStyle}`；`JoyaSettings` 统一采用扁平访问器（如 `settings.queryTimeoutSeconds()`、`settings.batchSize()`、`settings.maxInClauseSize()`、`settings.maxJoinTable()`），且所有数值参数与 `JoyaProperties` 保持一致的 fail-fast 校验（`queryTimeoutSeconds < 0` 或 `batchSize / maxInClauseSize / maxJoinTable <= 0` 立即抛 `IllegalArgumentException`）。
+- **公开 API 边界收敛、`@Internal` 守卫与 `TxEngine` SPI 解耦（Breaking）**：
+  - 收紧顶层门面内部构造器与内核暴露面：`Query` 移除公开构造器、`bind(ExecutionKernel)` 与 `toAstStatement()`（改由 `@Internal` 桥接类 `Queries` 提供跨包装配）；`SqlOps`、`TxImpl` 构造器改为包内可见，移除 `EntityOps.of(ExecutionKernel, Class)`；`QueryAstBuilder` / `QueryExecutor` 转为无状态静态工具类。
+  - 收窄公开 SPI `TxEngine.open` 签名为 `open(ConnectionProvider, JoyaSettings, TxOptions)`，彻底剥离对 `@Internal ExecutionKernel` 的依赖；将 `@Internal` 改为 `RetentionPolicy.RUNTIME`，并在 `ArchitectureGuardTest` 新增全仓守卫禁止非 `@Internal` 公开签名暴露 `@Internal` 类型。
+- **Spring 加入外层事务与 `retryOnDeadlock` 冲突快速失败（Breaking）**：
+  - 在外层已存在 Spring `@Transactional` 事务时，调用 `joya.tx().retryOnDeadlock(N)`（`N > 1`）改为立即抛 `TxException` 快速失败（提示改用 `.requiresNew().retryOnDeadlock(N)` 或在外层事务边界外重试），消除以往静默跳过重试的语义落差；`retryOnDeadlock(1)` 及 `.requiresNew().retryOnDeadlock(N)` 正常放行。
 - **配置模型与文档连接池去 Hikari 化（`joya-spring-boot-starter`）**：
   - 将 `JoyaProperties` 自建数据源扩展属性 `joya.primary.hikari` / `joya.datasources[i].hikari` 更名为连接池中立的 `pool-properties`（`poolProperties`），同步更新 `DataSourceSpecResolver`、`JoyaDataSourceFactory` 校验报错与单元测试（覆盖非 Hikari 风格属性绑定验证）。
   - 澄清 `README.md`、`README.zh-CN.md`、`docs/quick_start.md` 与 `AGENTS.md` 中的连接池无关契约：Joya 核心与 Starter 均不绑定特定连接池，仅遵循 Spring Boot ORM Starter 惯例传递引入 `spring-boot-starter-jdbc`（默认自带 HikariCP 开箱即用），支持排除替换或通过 `type` / `pool-properties` / `data-source-bean` 接入 Druid、DBCP2、Tomcat JDBC 等任意连接池，并在检测到 HikariCP 时可选桥接 Micrometer 指标。
+
+### Fixed（缺陷修复与契约加固）
+- **修复 `SqlOps.batchResult` 静默忽略构造期位置参数与空批绕过校验**：`ensureBatchBindingsAllowed()` 统一在空批与非空批入口拒绝构造期位置参数、命名绑定及预设语句带参。
+- **修复编号占位符 `?N` 静默丢弃多余实参**：`SqlFormatUtils.normalizeFragment` 与 `StatementPreparer.normalizeNumberedParameters` 均校验所有传入参数至少被引用一次，防止删减 SQL 条件时遗留多余实参被静默忽略。
+- **移除 Lombok 依赖并升级 JaCoCo 至 `0.8.14`（JDK 25 构建就绪）**：彻底移除全仓残留的 `org.projectlombok:lombok` 编译依赖（改用标准 Java getter 与 SLF4J `LoggerFactory`），将 `jacoco-maven-plugin` 升级至支持 Java 25 的 `0.8.14`。
+- **加固 `JdbcExecutor.guardConnection` 代理契约与文档同步**：代理连接显式拦截 `Connection.abort(Executor)` 抛 `UnsupportedOperationException`；同步修正 `DataOps.script` / `JoyaClient.script` 在 Spring `@Transactional` 下的连接归属说明及 `Tx.withSettings` 返回受限 `DataOps` 视图的契约说明。
 
 ## [1.2.1] - 2026-12-03
 

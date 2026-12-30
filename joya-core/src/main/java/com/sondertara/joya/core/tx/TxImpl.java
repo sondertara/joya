@@ -3,8 +3,8 @@ package com.sondertara.joya.core.tx;
 import com.sondertara.joya.core.DataOps;
 import com.sondertara.joya.core.DataOpsSupport;
 import com.sondertara.joya.core.EntityOps;
-import com.sondertara.joya.core.JoyaSettings;
 import com.sondertara.joya.core.SqlOps;
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.ExecutionKernel;
 import com.sondertara.joya.core.kernel.connection.ConnectionCallback;
 import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
@@ -50,7 +50,7 @@ public final class TxImpl implements Tx {
     private boolean deferCompletionCallbacks;
     private boolean completionCallbacksFired;
 
-    public TxImpl(ExecutionKernel rootKernel, TxSession session) {
+    TxImpl(ExecutionKernel rootKernel, TxSession session) {
         this.session = Objects.requireNonNull(session, "session must not be null");
         this.ownerThread = Thread.currentThread();
         this.kernel = Objects.requireNonNull(rootKernel, "rootKernel must not be null")
@@ -126,6 +126,13 @@ public final class TxImpl implements Tx {
         return dataOps.dbType();
     }
 
+    /**
+     * 在当前事务上派生受限的 {@link DataOps} 配置视图（仅覆盖本次操作视图的 {@link JoyaSettings}）。
+     *
+     * <p>有意返回 {@link DataOps} 而非 {@link Tx}：派生视图仍受同一事务状态、连接与所有者线程约束，
+     * 但不暴露 {@link #commit()} / {@link #rollback()} / {@link #close()} 等事务生命周期控制方法，
+     * 避免将配置视图传入下游方法后被误终结外层事务。
+     */
     @Override
     public DataOps withSettings(UnaryOperator<JoyaSettings> customizer) {
         checkActive();
@@ -142,7 +149,7 @@ public final class TxImpl implements Tx {
         if (next.equals(current)) {
             return sameView;
         }
-        return new TxSettingsView(baseKernel.withSettings(next.executionOptions(), next.namingPolicy()));
+        return new TxSettingsView(baseKernel.withSettings(next));
     }
 
     // ===== 保存点（Savepoint） =====

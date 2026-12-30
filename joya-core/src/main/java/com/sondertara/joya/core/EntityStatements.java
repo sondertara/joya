@@ -1,5 +1,6 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.core.kernel.statement.AstStatement;
 import com.sondertara.joya.core.kernel.statement.BatchAstStatement;
 import com.sondertara.joya.core.kernel.statement.ColumnBinding;
@@ -12,7 +13,6 @@ import com.sondertara.joya.core.kernel.statement.StatementMetadata;
 import com.sondertara.joya.core.kernel.statement.TableRef;
 import com.sondertara.joya.core.kernel.statement.UpsertStyle;
 import com.sondertara.joya.core.metadata.EntityMetadataContext;
-import com.sondertara.joya.core.naming.NamingPolicy;
 import com.sondertara.joya.core.query.TableScope;
 import com.sondertara.joya.core.query.criterion.WhereCriterion;
 import org.jspecify.annotations.Nullable;

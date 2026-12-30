@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Joya Spring Boot 3 旁路（Sidecar）与多数据源集成测试：
+ * Joya Spring Boot 4 旁路（Sidecar）与多数据源集成测试：
  * 验证主库完全复用 Spring Boot 原生 {@code spring.datasource.*} 自动装配，
  * 扩展库通过 {@code joya.datasources.<name>.*} 独立挂载且不污染全局 {@link DataSource} Bean。
  */
@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
                 // 2. Joya 主库配置（显式声明复用 Spring 原生数据源 + 主库参数）
                 "joya.primary.use-spring=true",
                 "joya.primary.batch-size=2048",
+                "joya.primary.max-in-clause-size=600",
                 // 3. Joya 扩展数据源配置（数组形式，内聚连接与 Joya 参数覆写）
                 "joya.datasources[0].name=order",
                 "joya.datasources[0].url=jdbc:h2:mem:spring_order_db;MODE=MYSQL;DB_CLOSE_DELAY=-1",
@@ -64,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
                 "joya.datasources[0].password=",
                 "joya.datasources[0].type=org.h2.jdbcx.JdbcDataSource",
                 "joya.datasources[0].batch-size=512",
+                "joya.datasources[0].max-in-clause-size=300",
                 "joya.datasources[0].query-timeout-seconds=15"
         }
 )
@@ -246,11 +248,35 @@ class JoyaSpringSidecarIntegrationTest {
         }
 
         @Transactional
-        public void joinedJoyaTxMustNotRetryOnDeadlock(AtomicInteger attempts) {
-            joyaClient.tx().retryOnDeadlock(3).run(tx -> {
-                attempts.incrementAndGet();
-                throw new com.sondertara.joya.exceptions.DbException(
-                        new java.sql.SQLException("deadlock inside joined spring tx", "40001"));
+        public void joinedJoyaTxRejectsRetryOnDeadlockFailFast(AtomicInteger attempts) {
+            joyaClient.tx().retryOnDeadlock(3).run(tx -> attempts.incrementAndGet());
+        }
+
+        @Transactional
+        public void joinedJoyaTxAllowsSingleAttemptAndRequiresNewRetriesOnDeadlock(AtomicInteger singleAttempts,
+                                                                                   AtomicInteger requiresNewAttempts) {
+            // 1. retryOnDeadlock(1) 表示不重试，允许加入外层 Spring 事务
+            joyaClient.tx().retryOnDeadlock(1).run(tx -> {
+                singleAttempts.incrementAndGet();
+                UserAccount outerRow = new UserAccount();
+                outerRow.setId(25L);
+                outerRow.setUserName("OuterWithSingleAttempt");
+                outerRow.setAge(25);
+                tx.of(UserAccount.class).insert(outerRow);
+            });
+
+            // 2. requiresNew().retryOnDeadlock(3) 在独立物理事务中安全重放死锁，且不毒化外层事务
+            joyaClient.tx().requiresNew().retryOnDeadlock(3).run(innerTx -> {
+                int current = requiresNewAttempts.incrementAndGet();
+                if (current == 1) {
+                    throw new com.sondertara.joya.exceptions.DbException(
+                            new java.sql.SQLException("simulated deadlock in requiresNew", "40001"));
+                }
+                UserAccount innerRow = new UserAccount();
+                innerRow.setId(26L);
+                innerRow.setUserName("RequiresNewRetried");
+                innerRow.setAge(26);
+                innerTx.of(UserAccount.class).insert(innerRow);
             });
         }
     }
@@ -324,7 +350,7 @@ class JoyaSpringSidecarIntegrationTest {
                     JoyaClientRegistry registry = context.getBean(JoyaClientRegistry.class);
                     assertSame(registry.primary(), context.getBean(JoyaClient.class));
                     assertEquals(Set.of(JoyaClientRegistry.PRIMARY), registry.names());
-                    assertEquals(1000, registry.primary().settings().executionOptions().batchSize());
+                    assertEquals(1000, registry.primary().settings().batchSize());
                 });
     }
 
@@ -426,9 +452,11 @@ class JoyaSpringSidecarIntegrationTest {
         assertTrue(ex.getMessage().contains("order"));
 
         // 4. 验证顶层配置与 joya.datasources.order.* 参数覆写生效
-        assertEquals(2048, joyaClient.settings().executionOptions().batchSize());
-        assertEquals(512, orderClient.settings().executionOptions().batchSize());
-        assertEquals(15, orderClient.settings().executionOptions().queryTimeoutSeconds());
+        assertEquals(2048, joyaClient.settings().batchSize());
+        assertEquals(600, joyaClient.settings().maxInClauseSize());
+        assertEquals(512, orderClient.settings().batchSize());
+        assertEquals(300, orderClient.settings().maxInClauseSize());
+        assertEquals(15, orderClient.settings().queryTimeoutSeconds());
 
         // 5. 验证 JoyaClientCustomizer 收到同构的客户端名称回调（"primary" 与 "order"）
         assertEquals(List.of("primary", "order"), TestConfig.CUSTOMIZER_INVOKED_FOR);
@@ -531,11 +559,89 @@ class JoyaSpringSidecarIntegrationTest {
         assertTrue(joyaClient.of(UserAccount.class).existsById(21L));
         assertFalse(joyaClient.of(UserAccount.class).existsById(22L));
 
-        // 加入外层 @Transactional 的内层 joya.tx 回滚仅设置 rollback-only，未经物理回滚确认严禁触发死锁重试
+        // 加入外层 @Transactional 时配置 retryOnDeadlock(>1) 必须在进入事务体前 Fail-Fast 拒绝（杜绝静默失活）
         AtomicInteger joinedRetryAttempts = new AtomicInteger(0);
-        assertThrows(com.sondertara.joya.exceptions.DbException.class,
-                () -> txCollaborator.joinedJoyaTxMustNotRetryOnDeadlock(joinedRetryAttempts));
-        assertEquals(1, joinedRetryAttempts.get(), "加入外层 Spring 事务的内层 joya.tx 严禁自动重试");
+        com.sondertara.joya.core.tx.TxException joinedRetryEx = assertThrows(
+                com.sondertara.joya.core.tx.TxException.class,
+                () -> txCollaborator.joinedJoyaTxRejectsRetryOnDeadlockFailFast(joinedRetryAttempts));
+        assertEquals(0, joinedRetryAttempts.get(), "加入外层 Spring 事务配 retryOnDeadlock(>1) 应在执行闭包前直接 Fail-Fast");
+        assertTrue(joinedRetryEx.getMessage().contains("requiresNew()"), joinedRetryEx.getMessage());
+
+        // retryOnDeadlock(1) 允许加入；requiresNew().retryOnDeadlock(3) 在外层 @Transactional 内可安全重试提交
+        AtomicInteger singleAttempts = new AtomicInteger(0);
+        AtomicInteger requiresNewAttempts = new AtomicInteger(0);
+        txCollaborator.joinedJoyaTxAllowsSingleAttemptAndRequiresNewRetriesOnDeadlock(
+                singleAttempts, requiresNewAttempts);
+        assertEquals(1, singleAttempts.get());
+        assertEquals(2, requiresNewAttempts.get(), "requiresNew().retryOnDeadlock(3) 应在模拟死锁后成功重试至第 2 次");
+        assertTrue(joyaClient.of(UserAccount.class).existsById(25L));
+        assertTrue(joyaClient.of(UserAccount.class).existsById(26L));
+
+        // 兜底分支验证：参与型 TransactionStatus（如 JPA/自定义 TM 未提前按 DataSource 绑定 ConnectionHolder）
+        // 拒绝 retryOnDeadlock(>1) 时绝不得调用 rollback(status) 毒化外层事务，且不泄漏临时同步器
+        DataSource primaryDs = applicationContext.getBean(DataSource.class);
+        for (boolean newSync : new boolean[]{false, true}) {
+            AtomicInteger rollbackCalls = new AtomicInteger(0);
+            org.springframework.transaction.support.DefaultTransactionStatus participatingStatus =
+                    new org.springframework.transaction.support.DefaultTransactionStatus(
+                            "outer-tx", new Object(), false, newSync, false, false, false, null);
+            org.springframework.transaction.support.ResourceTransactionManager customTm =
+                    new org.springframework.transaction.support.ResourceTransactionManager() {
+                        @Override
+                        public Object getResourceFactory() {
+                            return primaryDs;
+                        }
+
+                        @Override
+                        public org.springframework.transaction.TransactionStatus getTransaction(
+                                org.springframework.transaction.TransactionDefinition definition) {
+                            if (newSync) {
+                                org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+                            }
+                            return participatingStatus;
+                        }
+
+                        @Override
+                        public void commit(org.springframework.transaction.TransactionStatus status) {
+                        }
+
+                        @Override
+                        public void rollback(org.springframework.transaction.TransactionStatus status) {
+                            rollbackCalls.incrementAndGet();
+                            status.setRollbackOnly();
+                        }
+                    };
+            JoyaClient customClient = JoyaClient.builder(primaryDs)
+                    .connectionProvider(new com.sondertara.joya.spring.support.SpringConnectionProvider(primaryDs, 0))
+                    .txEngine(new com.sondertara.joya.spring.support.SpringTxEngine(primaryDs, customTm))
+                    .build();
+            AtomicInteger bodyRuns = new AtomicInteger(0);
+            com.sondertara.joya.core.tx.TxException ex = assertThrows(
+                    com.sondertara.joya.core.tx.TxException.class,
+                    () -> customClient.tx().retryOnDeadlock(3).run(tx -> bodyRuns.incrementAndGet()));
+            assertTrue(ex.getMessage().contains("requiresNew()"), ex.getMessage());
+            assertEquals(0, bodyRuns.get());
+            assertEquals(0, rollbackCalls.get(),
+                    "参与型 status 抛 joinedRetryNotAllowed 时严禁调用 rollback(status) 毒化外层事务");
+            assertFalse(participatingStatus.isRollbackOnly(), "外层参与型事务不得被标记为 rollback-only");
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive(),
+                    "兜底拒绝后不得残留未清理的 Spring 事务同步状态");
+        }
+
+        // 真实 DataSourceTransactionManager 外层捕获该 TxException 后，外层事务仍可正常提交
+        TransactionTemplate outerTx = new TransactionTemplate(transactionManager);
+        outerTx.executeWithoutResult(status -> {
+            UserAccount u = new UserAccount();
+            u.setId(27L);
+            u.setUserName("OuterSurvivesJoinedRetryFailFast");
+            u.setAge(31);
+            joyaClient.of(UserAccount.class).insert(u);
+            assertThrows(com.sondertara.joya.core.tx.TxException.class,
+                    () -> joyaClient.tx().retryOnDeadlock(3).run(tx -> {
+                    }));
+            assertFalse(status.isRollbackOnly(), "捕获 joined retry Fail-Fast 后外层事务不应被毒化");
+        });
+        assertTrue(joyaClient.of(UserAccount.class).existsById(27L));
     }
 
     @Test
@@ -739,19 +845,143 @@ class JoyaSpringSidecarIntegrationTest {
                 });
     }
 
+    static final class TrackingJpaTransactionManager extends org.springframework.orm.jpa.JpaTransactionManager {
+
+        private final Object syntheticEmf = new Object();
+        private final AtomicInteger getTransactionCalls = new AtomicInteger();
+
+        TrackingJpaTransactionManager() {
+        }
+
+        TrackingJpaTransactionManager(DataSource dataSource) {
+            setDataSource(dataSource);
+        }
+
+        int getTransactionCalls() {
+            return getTransactionCalls.get();
+        }
+
+        @Override
+        public void setBeanFactory(org.springframework.beans.factory.BeanFactory beanFactory) {
+            // 测试不注册真实 EntityManagerFactory Bean，阻止父类自动按类型查找 EntityManagerFactory
+        }
+
+        @Override
+        public void afterPropertiesSet() {
+            // 无需真实 Hibernate EntityManagerFactory，保留真实 Spring JpaTransactionManager 类型与 getDataSource() 行为
+        }
+
+        @Override
+        public Object getResourceFactory() {
+            return syntheticEmf;
+        }
+
+        @Override
+        protected Object doGetTransaction() {
+            getTransactionCalls.incrementAndGet();
+            DataSource ds = getDataSource();
+            Object existing = ds != null
+                    ? org.springframework.transaction.support.TransactionSynchronizationManager.getResource(ds)
+                    : null;
+            return existing != null ? existing : new Object();
+        }
+
+        @Override
+        protected boolean isExistingTransaction(Object transaction) {
+            return transaction instanceof org.springframework.jdbc.datasource.ConnectionHolder ch
+                    && ch.isSynchronizedWithTransaction();
+        }
+
+        @Override
+        protected void doBegin(Object transaction, org.springframework.transaction.TransactionDefinition definition) {
+            DataSource ds = getDataSource();
+            if (ds == null) {
+                return;
+            }
+            try {
+                java.sql.Connection con = ds.getConnection();
+                con.setAutoCommit(false);
+                org.springframework.jdbc.datasource.ConnectionHolder holder =
+                        new org.springframework.jdbc.datasource.ConnectionHolder(con, true);
+                holder.setSynchronizedWithTransaction(true);
+                org.springframework.transaction.support.TransactionSynchronizationManager.bindResource(ds, holder);
+            } catch (java.sql.SQLException ex) {
+                throw new org.springframework.transaction.CannotCreateTransactionException(
+                        "Could not open JDBC Connection", ex);
+            }
+        }
+
+        @Override
+        protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status) {
+            DataSource ds = getDataSource();
+            if (ds != null && org.springframework.transaction.support.TransactionSynchronizationManager.getResource(ds)
+                    instanceof org.springframework.jdbc.datasource.ConnectionHolder holder) {
+                try {
+                    holder.getConnection().commit();
+                } catch (java.sql.SQLException ex) {
+                    throw new org.springframework.transaction.TransactionSystemException(
+                            "Could not commit JDBC transaction", ex);
+                }
+            }
+        }
+
+        @Override
+        protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) {
+            DataSource ds = getDataSource();
+            if (ds != null && org.springframework.transaction.support.TransactionSynchronizationManager.getResource(ds)
+                    instanceof org.springframework.jdbc.datasource.ConnectionHolder holder) {
+                try {
+                    holder.getConnection().rollback();
+                } catch (java.sql.SQLException ex) {
+                    throw new org.springframework.transaction.TransactionSystemException(
+                            "Could not roll back JDBC transaction", ex);
+                }
+            }
+        }
+
+        @Override
+        protected void doSetRollbackOnly(org.springframework.transaction.support.DefaultTransactionStatus status) {
+            DataSource ds = getDataSource();
+            if (ds != null && org.springframework.transaction.support.TransactionSynchronizationManager.getResource(ds)
+                    instanceof org.springframework.jdbc.datasource.ConnectionHolder holder) {
+                holder.setRollbackOnly();
+            }
+        }
+
+        @Override
+        protected void doCleanupAfterCompletion(Object transaction) {
+            DataSource ds = getDataSource();
+            if (ds != null && org.springframework.transaction.support.TransactionSynchronizationManager.hasResource(ds)) {
+                org.springframework.jdbc.datasource.ConnectionHolder holder =
+                        (org.springframework.jdbc.datasource.ConnectionHolder)
+                                org.springframework.transaction.support.TransactionSynchronizationManager.unbindResource(ds);
+                java.sql.Connection con = holder.getConnection();
+                try {
+                    if (!con.getAutoCommit()) {
+                        con.setAutoCommit(true);
+                    }
+                } catch (java.sql.SQLException ignored) {
+                    // ignore cleanup failure on closed connection
+                }
+                holder.clear();
+                org.springframework.jdbc.datasource.DataSourceUtils.releaseConnection(con, ds);
+            }
+        }
+    }
+
     @Configuration(proxyBeanMethods = false)
     static class BoundJpaTxManagerConfig {
         @Bean
-        org.springframework.orm.jpa.JpaTransactionManager jpaTransactionManager(DataSource dataSource) {
-            return new org.springframework.orm.jpa.JpaTransactionManager(dataSource);
+        TrackingJpaTransactionManager jpaTransactionManager(DataSource dataSource) {
+            return new TrackingJpaTransactionManager(dataSource);
         }
     }
 
     @Configuration(proxyBeanMethods = false)
     static class UnboundJpaTxManagerConfig {
         @Bean
-        org.springframework.orm.jpa.JpaTransactionManager jpaTransactionManager() {
-            return new org.springframework.orm.jpa.JpaTransactionManager();
+        TrackingJpaTransactionManager jpaTransactionManager() {
+            return new TrackingJpaTransactionManager();
         }
     }
 
@@ -769,9 +999,9 @@ class JoyaSpringSidecarIntegrationTest {
         }
 
         @Bean
-        org.springframework.orm.jpa.JpaTransactionManager jpaTransactionManager() {
+        TrackingJpaTransactionManager jpaTransactionManager() {
             // 故意绑定在内层 RAW_DS 而非主 Bean (LazyConnectionDataSourceProxy)
-            return new org.springframework.orm.jpa.JpaTransactionManager(RAW_DS);
+            return new TrackingJpaTransactionManager(RAW_DS);
         }
     }
 
@@ -788,11 +1018,18 @@ class JoyaSpringSidecarIntegrationTest {
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     JoyaClient client = context.getBean(JoyaClient.class);
-                    org.springframework.orm.jpa.JpaTransactionManager jpaTm =
-                            context.getBean(org.springframework.orm.jpa.JpaTransactionManager.class);
+                    TrackingJpaTransactionManager jpaTm = context.getBean(TrackingJpaTransactionManager.class);
                     client.tx(tx -> tx.sql("SELECT 1").value(Integer.class));
                     assertEquals(1, jpaTm.getTransactionCalls(),
                             "已绑定主 DataSource 的 JpaTransactionManager 应被选中并接管 joya.tx");
+                    assertFalse(
+                            org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isSynchronizationActive(),
+                            "事务结束后不得残留 TransactionSynchronization 状态");
+                    assertFalse(
+                            org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .hasResource(context.getBean(DataSource.class)),
+                            "事务结束后不得残留绑定的 DataSource ConnectionHolder");
                 });
 
         // 2. JpaTransactionManager 未绑定 DataSource：默认 strict=true 时 Fail-Fast 阻断启动；显式关闭 strict 时回退纯 JDBC 引擎
@@ -821,8 +1058,7 @@ class JoyaSpringSidecarIntegrationTest {
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     JoyaClient client = context.getBean(JoyaClient.class);
-                    org.springframework.orm.jpa.JpaTransactionManager jpaTm =
-                            context.getBean(org.springframework.orm.jpa.JpaTransactionManager.class);
+                    TrackingJpaTransactionManager jpaTm = context.getBean(TrackingJpaTransactionManager.class);
                     client.tx(tx -> tx.sql("SELECT 1").value(Integer.class));
                     assertEquals(0, jpaTm.getTransactionCalls(),
                             "显式关闭 strict-transaction-binding 时未绑定 DataSource 的 JpaTransactionManager 不应被选用");
@@ -849,8 +1085,7 @@ class JoyaSpringSidecarIntegrationTest {
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     JoyaClient client = context.getBean(JoyaClient.class);
-                    org.springframework.orm.jpa.JpaTransactionManager jpaTm =
-                            context.getBean(org.springframework.orm.jpa.JpaTransactionManager.class);
+                    TrackingJpaTransactionManager jpaTm = context.getBean(TrackingJpaTransactionManager.class);
                     client.tx(tx -> tx.sql("SELECT 1").value(Integer.class));
                     assertEquals(0, jpaTm.getTransactionCalls(),
                             "绑定内层 target 而非 LazyConnectionDataSourceProxy 主 Bean 的管理器不得被误判为匹配");

@@ -1,6 +1,6 @@
 package com.sondertara.joya.core.tx;
 
-import com.sondertara.joya.core.kernel.ExecutionKernel;
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
 
 import javax.sql.DataSource;
@@ -9,7 +9,8 @@ import java.sql.SQLException;
 import java.util.Objects;
 
 /**
- * 事务引擎扩展点（SPI）：负责在指定 {@link ExecutionKernel} 与 {@link TxOptions} 下开启一个底层事务会话 {@link TxSession}。
+ * 事务引擎扩展点（SPI）：负责在指定 {@link ConnectionProvider}、{@link JoyaSettings} 与 {@link TxOptions}
+ * 下开启一个底层事务会话 {@link TxSession}。
  *
  * <p>引擎只产出<b>物理事务会话</b>；{@link Tx} 门面（保存点、回调、生命周期编排、实体监听器）
  * 由 {@link TxStarter} 统一包装为 {@link TxImpl}，因此重试、流保护、回调延迟等语义对任何引擎都一致生效。
@@ -24,18 +25,18 @@ import java.util.Objects;
 public interface TxEngine {
 
     /**
-     * 纯 JDBC 事务引擎默认实现：统一经 {@link ExecutionKernel#connections()} 借还连接，
+     * 纯 JDBC 事务引擎默认实现：统一经 {@link ConnectionProvider} 借还连接，
      * 不再直接读取 {@code DataSource}（连接来源只有 {@link ConnectionProvider} 一个真相源）。
      */
-    TxEngine JDBC = (rootKernel, options) -> {
-        Objects.requireNonNull(rootKernel, "rootKernel must not be null");
+    TxEngine JDBC = (connections, settings, options) -> {
+        Objects.requireNonNull(connections, "connections must not be null");
+        Objects.requireNonNull(settings, "settings must not be null");
         Objects.requireNonNull(options, "options must not be null");
-        ConnectionProvider connections = rootKernel.connections();
         TxConnection txConn = null;
         Connection raw = null;
         try {
             raw = connections.acquire();
-            txConn = new TxConnection(raw, connections, TxSessionSupport.resolveDefaultQueryTimeout(rootKernel));
+            txConn = new TxConnection(raw, connections, TxSessionSupport.resolveDefaultQueryTimeout(connections, settings));
             txConn.begin(options);
             return txConn;
         } catch (Throwable beginFailure) {
@@ -64,11 +65,12 @@ public interface TxEngine {
     /**
      * 开启一个底层事务会话。
      *
-     * @param rootKernel 客户端根执行模板
-     * @param options      事务配置选项
+     * @param connections 客户端绑定的连接提供者（事务连接的唯一来源）
+     * @param settings    客户端当前不可变运行配置（用于解析默认语句超时等回退配置）
+     * @param options     事务配置选项
      * @return 已开启的事务会话；由调用方（{@link TxStarter}）负责包装为 {@link Tx} 并最终关闭
      */
-    TxSession open(ExecutionKernel rootKernel, TxOptions options);
+    TxSession open(ConnectionProvider connections, JoyaSettings settings, TxOptions options);
 
     /**
      * 校验当前事务引擎与客户端 {@link DataSource} 及 {@link ConnectionProvider} 的配置一致性。

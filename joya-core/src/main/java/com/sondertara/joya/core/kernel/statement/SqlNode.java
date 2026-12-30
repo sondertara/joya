@@ -242,11 +242,15 @@ public sealed interface SqlNode permits
         }
     }
 
-    /** IN / NOT IN。 */
-    record In(SqlNode value, List<SqlNode> values, boolean negated) implements SqlNode {
+    /** IN / NOT IN（{@code chunked = true} 时由渲染器按 {@code JoyaSettings#maxInClauseSize()} 自动分片）。 */
+    record In(SqlNode value, List<SqlNode> values, boolean negated, boolean chunked) implements SqlNode {
         public In {
             value = Objects.requireNonNull(value, "in value must not be null");
             values = values == null ? List.of() : List.copyOf(values);
+        }
+
+        public In(SqlNode value, List<SqlNode> values, boolean negated) {
+            this(value, values, negated, false);
         }
     }
 

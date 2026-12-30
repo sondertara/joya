@@ -1,5 +1,6 @@
 package com.sondertara.joya.core.query.dsl;
 
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.ExecutionKernel;
 import com.sondertara.joya.core.kernel.statement.AstStatement;
 import com.sondertara.joya.core.kernel.statement.LockMode;
@@ -10,7 +11,6 @@ import com.sondertara.joya.core.kernel.statement.SqlNodes;
 import com.sondertara.joya.core.kernel.statement.SqlRenderer;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.statement.StatementMetadata;
-import com.sondertara.joya.core.naming.NamingPolicy;
 import com.sondertara.joya.core.query.ColumnMetaProvider;
 import com.sondertara.joya.core.query.TableScope;
 import com.sondertara.joya.core.query.pagination.SortDirection;
@@ -20,37 +20,36 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 查询 AST 构建器（替代原 {@code QueryRenderer}）：将 {@link QuerySpec} 编译为结构化 {@link AstStatement}。
+ * 无状态查询 AST 组装器：将 {@link QuerySpec} 编译为结构化 {@link AstStatement}。
  *
  * <p>在线执行链路只构建 {@link AstStatement} 直接递交 {@link ExecutionKernel}，<b>零预渲染开销</b>；
- * 仅当用户显式调用离线检视 {@code toSqlStatement()} 时才调用 {@link SqlRenderer} 生成物理语句。
+ * 仅当用户显式调用离线检视 {@code toSqlStatement()} 时才调用 {@link SqlRenderer} 按当前 {@link JoyaSettings} 生成物理语句。
  */
-final class QueryAstBuilder<T> {
+final class QueryAstBuilder {
 
     private static final List<SqlNode> COUNT_STAR_PROJECTION = List.of(SqlNodes.countStar());
     private static final List<SqlNode> SUBQUERY_COUNT_PROJECTION = List.of(SqlNodes.alias(SqlNodes.raw("1"), "c"));
 
-    private final @Nullable ExecutionKernel kernel;
-
-    QueryAstBuilder(@Nullable ExecutionKernel kernel) {
-        this.kernel = kernel;
+    private QueryAstBuilder() {
     }
 
-    NamingPolicy namingPolicy() {
-        return kernel != null ? kernel.namingPolicy() : NamingPolicy.DEFAULT;
+    static JoyaSettings settings(@Nullable ExecutionKernel kernel) {
+        return kernel != null ? kernel.settings() : JoyaSettings.DEFAULT;
     }
 
-    TableScope tableScope(QuerySpec<T> spec) {
-        return TableScope.forQuery(spec.rootType(), spec.joinCriterion().getJoinSegments(), namingPolicy());
+    static TableScope tableScope(QuerySpec<?> spec, @Nullable ExecutionKernel kernel) {
+        return TableScope.forQuery(spec.rootType(), spec.joinCriterion().getJoinSegments(), settings(kernel));
     }
 
-    AstStatement buildSelectAst(QuerySpec<T> spec, List<SqlNode> projections,
-                                boolean includeOrderBy, TableScope scope) {
-        return buildSelectAst(spec, projections, includeOrderBy, spec.lockMode(), scope);
+    static AstStatement buildSelectAst(QuerySpec<?> spec, List<SqlNode> projections,
+                                       boolean includeOrderBy, TableScope scope,
+                                       @Nullable ExecutionKernel kernel) {
+        return buildSelectAst(spec, projections, includeOrderBy, spec.lockMode(), scope, kernel);
     }
 
-    private AstStatement buildSelectAst(QuerySpec<T> spec, List<SqlNode> projections,
-                                        boolean includeOrderBy, LockMode lockMode, TableScope scope) {
+    private static AstStatement buildSelectAst(QuerySpec<?> spec, List<SqlNode> projections,
+                                               boolean includeOrderBy, LockMode lockMode,
+                                               TableScope scope, @Nullable ExecutionKernel kernel) {
         SqlNode.From fromNode = scope.toFromNode();
         SqlNode whereNode = spec.whereCriterion().toNode(scope, ParameterSource.WHERE);
         List<SqlNode> groupByNodes = groupByNodes(spec, scope);
@@ -78,26 +77,27 @@ final class QueryAstBuilder<T> {
         return new AstStatement(select, meta);
     }
 
-    AstStatement buildCountAst(QuerySpec<T> spec, List<SqlNode> projectionNodes,
-                               boolean hasAggregate, TableScope scope) {
+    static AstStatement buildCountAst(QuerySpec<?> spec, List<SqlNode> projectionNodes,
+                                      boolean hasAggregate, TableScope scope,
+                                      @Nullable ExecutionKernel kernel) {
         if (!spec.distinct() && !hasAggregate && spec.groupByColumns().isEmpty()
                 && spec.havingCriterion().isEmpty()) {
-            return buildSelectAst(spec, COUNT_STAR_PROJECTION, false, LockMode.NONE, scope);
+            return buildSelectAst(spec, COUNT_STAR_PROJECTION, false, LockMode.NONE, scope, kernel);
         }
         AstStatement inner = buildSelectAst(spec,
                 (spec.distinct() || hasAggregate) ? projectionNodes : SUBQUERY_COUNT_PROJECTION,
-                false, LockMode.NONE, scope);
+                false, LockMode.NONE, scope, kernel);
         if (inner.ast() instanceof SqlNode.Select select) {
             return new AstStatement(new SqlNode.Count(select), inner.metadata());
         }
         throw new IllegalStateException("QueryAstBuilder must produce a SqlNode.Select AST");
     }
 
-    SqlStatement renderOffline(AstStatement astStatement) {
-        return SqlRenderer.render(astStatement, namingPolicy());
+    static SqlStatement renderOffline(AstStatement astStatement, @Nullable ExecutionKernel kernel) {
+        return SqlRenderer.render(astStatement, settings(kernel));
     }
 
-    private List<SqlNode> groupByNodes(QuerySpec<T> spec, TableScope scope) {
+    private static List<SqlNode> groupByNodes(QuerySpec<?> spec, TableScope scope) {
         if (spec.groupByColumns().isEmpty()) {
             return List.of();
         }
@@ -108,7 +108,7 @@ final class QueryAstBuilder<T> {
         return groups;
     }
 
-    private List<SqlNode> orderByNodes(QuerySpec<T> spec, TableScope scope) {
+    private static List<SqlNode> orderByNodes(QuerySpec<?> spec, TableScope scope) {
         List<SqlNode> orders = new ArrayList<>(spec.orderSpecs().size());
         for (QuerySpec.OrderSpec order : spec.orderSpecs()) {
             SqlNode.SortDir dir = order.direction() == SortDirection.DESC

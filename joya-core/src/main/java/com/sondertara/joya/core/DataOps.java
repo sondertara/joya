@@ -1,5 +1,6 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.connection.ConnectionCallback;
 import com.sondertara.joya.core.kernel.statement.DbType;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
@@ -69,8 +70,10 @@ public interface DataOps {
      *
      * <p>契约边界：
      * <ul>
-     *   <li><b>连接归属</b>：与 {@link #withConnection} 一致，在 {@code JoyaClient} 上使用自动提交连接逐条执行；
-     *       在 {@link com.sondertara.joya.core.tx.Tx} 上运行于当前事务连接。</li>
+     *   <li><b>连接归属</b>：与 {@link #withConnection} 一致，经 {@code ConnectionProvider} 借还连接——
+     *       在纯 JDBC {@code JoyaClient} 上使用自动提交连接逐条执行；在 Spring/JPA 集成下若当前线程存在外层
+     *       {@code @Transactional}，{@code DataSourceUtils} 会返回该事务绑定的连接；在显式 {@link com.sondertara.joya.core.tx.Tx}
+     *       上运行于当前事务连接。</li>
      *   <li><b>非原子性</b>：自动提交模式下前序已执行语句不会因后序语法/约束错误回滚；即便在 {@code Tx} 内，
      *       部分数据库（如 MySQL / Oracle）执行 DDL 也会触发隐式提交。</li>
      *   <li><b>旁路扩展点</b>：不经过 {@code SqlRewriter} 与 {@code SqlExecutionListener} 观测管线。</li>

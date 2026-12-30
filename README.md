@@ -7,7 +7,7 @@
 [![Maven Central](https://img.shields.io/maven-central/v/com.sondertara.joya/joya-core?style=flat-square)](https://central.sonatype.com/namespace/com.sondertara.joya)
 [![CI](https://img.shields.io/github/actions/workflow/status/sondertara/joya/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/sondertara/joya/actions/workflows/ci.yml)
 [![JDK](https://img.shields.io/badge/JDK-17%2B-007396?style=flat-square)](https://openjdk.org/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.x-6DB33F?style=flat-square)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.x%20%7C%204.x-6DB33F?style=flat-square)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/github/license/sondertara/joya?style=flat-square)](https://www.apache.org/licenses/LICENSE-2.0)
 
 **English** | [简体中文](README.zh-CN.md) | [AI / LLM Guide (`llms.txt`)](llms.txt) | [Quick Start](docs/quick_start.md) | [Changelog](CHANGELOG.md)
@@ -16,7 +16,7 @@
 
 ---
 
-**Joya** is a modern, lightweight ORM and type-safe SQL DSL for **Java 17+** and **Spring Boot 3**. It combines a **single unified `DataOps` contract**, **zero-codegen Lambda SQL queries with Java `record` projections**, **explicit value-based transactions (`Tx`) with zero `ThreadLocal` leaks**, and **first-class JPA `@Convert` & `@Version` optimistic locking** — working seamlessly either as your primary ORM or as a sidecar multi-DataSource layer alongside MyBatis / JPA.
+**Joya** is a modern, lightweight ORM and type-safe SQL DSL for **Java 17+** and **Spring Boot 4 / 3**. It combines a **single unified `DataOps` contract**, **zero-codegen Lambda SQL queries with Java `record` projections**, **explicit value-based transactions (`Tx`) with zero `ThreadLocal` leaks**, and **first-class JPA `@Convert` & `@Version` optimistic locking** — working seamlessly either as your primary ORM or as a sidecar multi-DataSource layer alongside MyBatis / JPA.
 
 ## At a Glance
 
@@ -73,7 +73,7 @@ Long orderId = joya.txCall(tx -> {
 - **Explicit Value-Based Transactions (`Tx`)**: `1 JoyaClient = 1 DataSource`, `1 Tx = 1 Connection`. Supports nested `savepoint` / `savepointCall`, `afterCommit` / `afterCompletion` hooks, `requiresNew()`, deadlock backoff retries (`retryOnDeadlock`), and owner-thread safety guards — while participating seamlessly in Spring `@Transactional` when running on Spring Boot.
 - **Safe Defaults Against Footguns**: `WhereCriterion` comparison methods (`eq`, `gt`, `in`, ...) reject `null` / empty collections immediately so broken dynamic queries never silently degrade into unfiltered scans; optional predicates use explicit `*IfPresent` / `*IfNotBlank` / `*IfNotEmpty`. `EntityUpdate` and `EntityDelete` require a non-empty `WHERE` clause unless `.allowAll()` is explicitly called.
 - **Single-Pass AST 2.0 Compiler & Unbypassable Observability**: Queries and entity DML build typed `AstStatement` trees, pass through composable AST `SqlRewriter` plugins (tenant filters, soft deletes), and render in a single streaming pass via `SqlRenderer` with render-time `TableNameResolver` (sharding / schema switching). Every execution flows through `ExecutionKernel` and `SqlExecutionListener` (slow SQL warnings, sensitive arg masking, Micrometer `ObservationRegistry`).
-- **Spring Boot 3 Primary ORM & Sidecar Multi-DataSource**: `joya-spring-boot-starter` is pool-agnostic (follows Spring Boot ORM starter conventions by bundling `spring-boot-starter-jdbc` and `jakarta.persistence-api` out of the box), orders automatically after `Flyway` / `Liquibase`, supports primary + sidecar `DataSource` pools (auto-detecting HikariCP, Druid, DBCP2, Tomcat JDBC, or explicit `type` + `pool-properties`, with Actuator health & optional Hikari Micrometer metrics), zero-scan `JoyaMapper` + optional `@JoyaMapperScan`, and a lightweight `@JoyaTest` slice annotation.
+- **Spring Boot 4 / 3 Primary ORM & Sidecar Multi-DataSource**: `joya-spring-boot-starter` (Boot 4) and `joya-spring-boot3-starter` (Boot 3) are pool-agnostic (following Spring Boot ORM starter conventions by bundling `spring-boot-starter-jdbc` and `jakarta.persistence-api` out of the box), order automatically after `Flyway` / `Liquibase`, support primary + sidecar `DataSource` pools (auto-detecting HikariCP, Druid, DBCP2, Tomcat JDBC, or explicit `type` + `pool-properties`, with Actuator health & optional Hikari Micrometer metrics), zero-scan `JoyaMapper` + optional `@JoyaMapperScan`, and a lightweight `@JoyaTest` slice annotation.
 - **Broad Dialect Coverage**: Auto-detects MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, H2, SQLite, Oracle, DM, SQL Server, DB2, ClickHouse, Kingbase, GaussDB, and more.
 
 ---
@@ -90,24 +90,38 @@ Joya is designed to minimize LLM hallucinations when used with **Claude Code**, 
 
 ## Installation
 
-Requirements: **JDK 17+** (`joya-spring-boot-starter` targets **Spring Boot 3.x**; entity annotations support both `jakarta.persistence.*` and `javax.persistence.*` with no Spring Data JPA dependency).
+Requirements: **JDK 17+** (`joya-spring-boot-starter` targets **Spring Boot 4.x**; `joya-spring-boot3-starter` targets **Spring Boot 3.x**; entity annotations support both `jakarta.persistence.*` and `javax.persistence.*` with no Spring Data JPA dependency).
 
-### Spring Boot 3 (Maven)
+> **Important**: `joya-spring-boot-starter` (Boot 4) and `joya-spring-boot3-starter` (Boot 3) are **mutually exclusive** — include only the one matching your Spring Boot major version. `joya-spring-boot-support` is an internal transitive foundation and does not need to be declared directly. Spring Boot 3 users upgrading from `1.2.x` to `1.3.0` must switch the artifact from `joya-spring-boot-starter` to `joya-spring-boot3-starter`.
+
+### Spring Boot 4 (Maven & Gradle)
 
 ```xml
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-spring-boot-starter</artifactId>
-    <version>1.2.1</version>
+    <version>1.3.0</version>
 </dependency>
 <!-- Pool-agnostic: follows Spring Boot ORM starter conventions by transitively including spring-boot-starter-jdbc (HikariCP by default) and jakarta.persistence-api.
      Exclude HikariCP or use type / pool-properties / data-source-bean for Druid, DBCP2, or any DataSource; add your JDBC driver and start coding. -->
 ```
 
-### Spring Boot 3 (Gradle Kotlin DSL)
+```kotlin
+implementation("com.sondertara.joya:joya-spring-boot-starter:1.3.0")
+```
+
+### Spring Boot 3 (Maven & Gradle)
+
+```xml
+<dependency>
+    <groupId>com.sondertara.joya</groupId>
+    <artifactId>joya-spring-boot3-starter</artifactId>
+    <version>1.3.0</version>
+</dependency>
+```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.1")
+implementation("com.sondertara.joya:joya-spring-boot3-starter:1.3.0")
 ```
 
 ### Pure Java / No Spring (Maven & Gradle)
@@ -116,17 +130,17 @@ implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.1")
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-core</artifactId>
-    <version>1.2.1</version>
+    <version>1.3.0</version>
 </dependency>
 ```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-core:1.2.1")
+implementation("com.sondertara.joya:joya-core:1.3.0")
 ```
 
 ---
 
-## Spring Boot 3 & Multi-DataSource
+## Spring Boot 4 / 3 & Multi-DataSource
 
 ### 1. Configuration (`application.yml`)
 
@@ -145,9 +159,11 @@ joya:
   sql-log-print-args: false          # Prints arg count by default; masks password/secret/token when enabled
   slow-sql-threshold-ms: 500         # Emits WARN on slow SQL even when sql-log is disabled
   batch-size: 1000
+  max-in-clause-size: 1000           # Single IN/NOT IN & named collection cap / chunk step (default 1000)
   primary:
     use-spring: true                 # Reuses spring.datasource; set false to manage an independent primary pool
     batch-size: 2048
+    max-in-clause-size: 1000
   datasources:
     # Option A: Self-managed sidecar pool (pool-agnostic, no global DataSource pollution; auto Actuator health & optional Hikari metrics)
     - name: order
@@ -156,6 +172,7 @@ joya:
       password: secret
       expose-transaction-manager: true   # Exposes @Qualifier("order") orderTransactionManager
       batch-size: 512
+      max-in-clause-size: 500
       query-timeout-seconds: 15
     # Option B: Reuse existing Spring DataSource / PlatformTransactionManager beans
     - name: archive
@@ -226,7 +243,7 @@ public class OrderService {
 }
 ```
 
-Use `@JoyaTest` for lightweight data-layer test slices (similar to `@JdbcTest` — auto-configures DataSource, transactions, Flyway/Liquibase, and Joya while excluding `@Service`/`@Controller` beans and rolling back each test by default).
+Use `@JoyaTest` for lightweight data-layer test slices (similar to `@JdbcTest` — auto-configures DataSource, transactions, Flyway/Liquibase, and Joya while excluding `@Service`/`@Controller` beans and rolling back each test by default). On **Spring Boot 4**, add `org.springframework.boot:spring-boot-starter-jdbc-test` (or `spring-boot-jdbc-test`) in `test` scope because Boot 4 modularizes JDBC test slices; on **Spring Boot 3**, the standard `spring-boot-starter-test` is sufficient.
 
 ---
 

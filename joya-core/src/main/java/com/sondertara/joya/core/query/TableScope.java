@@ -1,5 +1,7 @@
 package com.sondertara.joya.core.query;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.core.kernel.statement.ParameterSource;
 import com.sondertara.joya.core.kernel.statement.SqlNode;
 import com.sondertara.joya.core.kernel.statement.SqlNodes;
@@ -7,7 +9,6 @@ import com.sondertara.joya.core.kernel.statement.TableRef;
 import com.sondertara.joya.core.metadata.ColumnConverter;
 import com.sondertara.joya.core.metadata.EntityMetadataContext;
 import com.sondertara.joya.core.metadata.LocalTableMetaCache;
-import com.sondertara.joya.core.naming.NamingPolicy;
 import com.sondertara.joya.exceptions.DbException;
 import com.sondertara.joya.utils.Strings;
 import org.jspecify.annotations.Nullable;
@@ -109,11 +110,12 @@ public final class TableScope {
     }
 
     public static TableScope forQuery(Class<?> rootType, List<JoinPart> joins) {
-        return forQuery(rootType, joins, NamingPolicy.DEFAULT);
+        return forQuery(rootType, joins, JoyaSettings.DEFAULT);
     }
 
-    public static TableScope forQuery(Class<?> rootType, List<JoinPart> joins, NamingPolicy namingPolicy) {
-        TableScope scope = new TableScope(rootType, true, joins, namingPolicy);
+    public static TableScope forQuery(Class<?> rootType, List<JoinPart> joins, @Nullable JoyaSettings settings) {
+        JoyaSettings effective = settings == null ? JoyaSettings.DEFAULT : settings;
+        TableScope scope = new TableScope(rootType, true, joins, effective.namingPolicy());
         scope.registerQueryTable(rootType, null);
         if (joins != null) {
             for (JoinPart join : joins) {
@@ -153,7 +155,7 @@ public final class TableScope {
                 }
             }
         }
-        int maxJoinedTables = scope.namingPolicy.maxJoinTable();
+        int maxJoinedTables = effective.maxJoinTable();
         if (scope.allBindings.size() > maxJoinedTables) {
             throw new DbException("The maximum number of tables that can be joined is {}", maxJoinedTables);
         }

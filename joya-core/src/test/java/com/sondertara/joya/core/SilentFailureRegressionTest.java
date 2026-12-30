@@ -1,5 +1,8 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.NamingPolicy;
+import com.sondertara.joya.core.config.QuoteStyle;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionContext;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionListener;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionResult;
@@ -435,8 +438,8 @@ class SilentFailureRegressionTest {
                         customMeta,
                         new com.sondertara.joya.core.query.criterion.WhereCriterion().eq("id", 1L),
                         java.util.Set.of("id"),
-                        com.sondertara.joya.core.naming.NamingPolicy.DEFAULT),
-                com.sondertara.joya.core.naming.NamingPolicy.DEFAULT);
+                        NamingPolicy.DEFAULT),
+                JoyaSettings.DEFAULT);
         assertEquals("SELECT t0.id FROM t_custom_meta_override t0 WHERE t0.id = ?", stmt.sql());
     }
 
@@ -533,8 +536,8 @@ class SilentFailureRegressionTest {
                         "id",
                         com.sondertara.joya.core.kernel.statement.UpsertStyle.ON_DUPLICATE_KEY,
                         com.sondertara.joya.core.kernel.statement.DbType.mysql,
-                        com.sondertara.joya.core.naming.NamingPolicy.DEFAULT),
-                com.sondertara.joya.core.naming.NamingPolicy.DEFAULT);
+                        NamingPolicy.DEFAULT),
+                JoyaSettings.DEFAULT);
         assertTrue(mysqlUpsert.sql().contains("ON DUPLICATE KEY UPDATE name = VALUES(name)"), mysqlUpsert.sql());
         org.junit.jupiter.api.Assertions.assertFalse(
                 mysqlUpsert.sql().contains("created_by = VALUES(created_by)"), mysqlUpsert.sql());
@@ -606,12 +609,12 @@ class SilentFailureRegressionTest {
         dynamicClient.from(User.class).select(User::getName).list();
         assertEquals(1, resolveCount.get(), "Select 投影查询中同一张表的 TableNameResolver 只应解析 1 次");
 
-        com.sondertara.joya.core.naming.NamingPolicy maliciousPolicy =
-                com.sondertara.joya.core.naming.NamingPolicy.DEFAULT
+        NamingPolicy maliciousPolicy =
+                NamingPolicy.DEFAULT
                         .withTableNameResolver((schema, table) -> "t_user; DROP TABLE t_user; --");
         assertThrows(IllegalArgumentException.class, () -> maliciousPolicy.resolveTable(null, "t_user"));
 
-        String quotedInjection = com.sondertara.joya.core.kernel.dialect.QuoteStyle.BACKTICK
+        String quotedInjection = QuoteStyle.BACKTICK
                 .quote("`t_user`; DROP TABLE t_user; --`");
         assertEquals("```t_user``; DROP TABLE t_user; --```", quotedInjection);
     }
@@ -624,7 +627,8 @@ class SilentFailureRegressionTest {
         baseQuery.where(w -> w.eq(User::getId, 999L));
         assertEquals(List.of("a"), nameSelect.list());
 
-        var entityStmt = com.sondertara.joya.core.query.dsl.Query.of(User.class).toAstStatement();
+        var entityStmt = com.sondertara.joya.core.query.dsl.Queries.toAstStatement(
+                com.sondertara.joya.core.query.dsl.Query.of(User.class));
         com.sondertara.joya.core.kernel.statement.SqlNode.Select selectAst =
                 org.junit.jupiter.api.Assertions.assertInstanceOf(
                         com.sondertara.joya.core.kernel.statement.SqlNode.Select.class, entityStmt.ast());
@@ -641,6 +645,7 @@ class SilentFailureRegressionTest {
                 assertThrows(UnsupportedOperationException.class, conn::commit);
                 assertThrows(UnsupportedOperationException.class, conn::rollback);
                 assertThrows(UnsupportedOperationException.class, () -> conn.setAutoCommit(true));
+                assertThrows(UnsupportedOperationException.class, () -> conn.abort(Runnable::run));
                 return null;
             });
             assertEquals(2L, tx.from(User.class).count());

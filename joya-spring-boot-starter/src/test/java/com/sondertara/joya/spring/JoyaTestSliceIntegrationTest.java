@@ -74,7 +74,7 @@ class JoyaTestSliceIntegrationTest {
         assertNotNull(userMapper);
         assertEquals(33, transactionManager.getDefaultTimeout(),
                 "@JoyaTest 应导入 TransactionManagerCustomizationAutoConfiguration 使 spring.transaction.* 生效");
-        assertEquals(250, joya.settings().executionOptions().batchSize(), "@JoyaTest(properties) 应正确注入环境");
+        assertEquals(250, joya.settings().batchSize(), "@JoyaTest(properties) 应正确注入环境");
         assertFalse(context.getBeansOfType(ExcludedBusinessService.class).size() > 0,
                 "@JoyaTest 切片默认应过滤掉 @Service 业务组件");
 

@@ -1,5 +1,6 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.core.kernel.ExecutionKernel;
 import com.sondertara.joya.core.kernel.executor.BatchSlice;
 import com.sondertara.joya.core.kernel.statement.AstStatement;
@@ -10,7 +11,6 @@ import com.sondertara.joya.core.kernel.statement.SqlNodes;
 import com.sondertara.joya.core.listener.EntityListener;
 import com.sondertara.joya.core.metadata.EntityMetadataContext;
 import com.sondertara.joya.core.metadata.VersionMetadata;
-import com.sondertara.joya.core.naming.NamingPolicy;
 import com.sondertara.joya.core.query.criterion.WhereCriterion;
 import com.sondertara.joya.core.result.MutationResult;
 import com.sondertara.joya.exceptions.OptimisticLockException;
@@ -321,7 +321,7 @@ final class UpdatePlan {
                 versioned ? versionMeta.columnName() : null,
                 rows,
                 kernel.namingPolicy(),
-                kernel.executionOptions().batchSize());
+                kernel.settings().batchSize());
     }
 
     private static <T> MutationResult executeBatch(ExecutionKernel kernel,

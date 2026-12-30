@@ -147,7 +147,7 @@ class SqlStatementTest {
                     public void release(Connection connection) {
                     }
                 },
-                com.sondertara.joya.core.naming.NamingPolicy.DEFAULT);
+                com.sondertara.joya.core.config.JoyaSettings.DEFAULT);
         com.sondertara.joya.core.kernel.statement.AstStatement leakedAst =
                 new com.sondertara.joya.core.kernel.statement.AstStatement(
                         new com.sondertara.joya.core.kernel.statement.SqlNode.Insert(

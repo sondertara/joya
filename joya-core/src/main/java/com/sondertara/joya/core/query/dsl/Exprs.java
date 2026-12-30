@@ -129,23 +129,26 @@ public final class Exprs {
         return raw(sql, type, aggregate, (Object[]) null);
     }
 
+    /**
+     * 创建原始 SQL 投影/条件表达式（支持 {@code ?} 及 {@code ?1}/{@code ?2} 编号占位符按序重排）。
+     *
+     * <p><b>安全提示</b>：本方法为原始 SQL 片段逃生入口，{@code sql} 会直接进入最终 SQL 文本，
+     * 严禁拼接未经白名单校验的外部用户输入；动态值必须经占位符与 {@code args} 传入。
+     */
     public static <R> Expr<R> raw(String sql, Class<R> type, boolean aggregate, @Nullable Object... args) {
         Objects.requireNonNull(sql, "sql must not be null");
         Objects.requireNonNull(type, "type must not be null");
-        String jdbcSql = SqlFormatUtils.getJdbcStyleSql(sql.trim());
-        int expected = SqlFormatUtils.countPlaceholders(jdbcSql);
-        int actual = args == null ? 0 : args.length;
-        if (expected != actual) {
-            throw new IllegalArgumentException("Placeholder count mismatch in Exprs.raw(\"" + sql
-                    + "\"): expected " + expected + " parameter(s), got " + actual);
-        }
+        SqlFormatUtils.NormalizedFragment normalized = SqlFormatUtils.normalizeFragment(
+                sql.trim(), args, null, "Exprs.raw");
+        String jdbcSql = normalized.sql();
+        List<@Nullable Object> orderedArgs = normalized.arguments();
         List<SqlParameter> boundParams;
-        if (actual == 0) {
+        if (orderedArgs.isEmpty()) {
             boundParams = List.of();
         } else {
-            List<SqlParameter> list = new ArrayList<>(actual);
-            for (int i = 0; i < actual; i++) {
-                list.add(SqlParameter.of(i + 1, "expr_arg_" + (i + 1), args[i], ParameterSource.RAW));
+            List<SqlParameter> list = new ArrayList<>(orderedArgs.size());
+            for (int i = 0; i < orderedArgs.size(); i++) {
+                list.add(SqlParameter.of(i + 1, "expr_arg_" + (i + 1), orderedArgs.get(i), ParameterSource.RAW));
             }
             boundParams = List.copyOf(list);
         }

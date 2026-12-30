@@ -3,6 +3,7 @@ package com.sondertara.joya.core;
 import com.sondertara.joya.core.function.IGetter;
 import com.sondertara.joya.core.kernel.ExecutionKernel;
 import com.sondertara.joya.core.kernel.statement.AstStatement;
+import com.sondertara.joya.core.kernel.statement.DbType;
 import com.sondertara.joya.core.kernel.statement.ParameterSource;
 import com.sondertara.joya.core.kernel.statement.SqlFormatUtils;
 import com.sondertara.joya.core.kernel.statement.SqlNode;
@@ -95,12 +96,21 @@ public final class EntityUpdate<T> {
         return this;
     }
 
+    /**
+     * 使用原始 SQL 表达式设置列值（如 {@code setExpr(Account::getBalance, "balance + ?", 10)}；支持 {@code ?1}/{@code ?2} 编号占位符按序重排）。
+     *
+     * <p><b>安全提示</b>：本方法为原始 SQL 片段逃生入口，{@code sqlExpr} 会直接进入 {@code SET} 子句，
+     * 严禁拼接未经白名单校验的外部用户输入；动态值必须通过占位符与 {@code args} 传入。
+     */
     public <V> EntityUpdate<T> setExpr(IGetter<T, V> column, String sqlExpr, Object... args) {
         String colName = validateUpdatableColumn(meta.resolveColumn(column));
         values.put(colName, buildExprNode(colName, sqlExpr, args));
         return this;
     }
 
+    /**
+     * 按列名/字段名使用原始 SQL 表达式设置列值（安全边界同 {@link #setExpr(IGetter, String, Object...)}）。
+     */
     public EntityUpdate<T> setExpr(String columnOrField, String sqlExpr, Object... args) {
         String colName = validateUpdatableColumn(meta.resolveColumnName(columnOrField));
         values.put(colName, buildExprNode(colName, sqlExpr, args));
@@ -136,7 +146,7 @@ public final class EntityUpdate<T> {
 
     /** 离线编译为不可变物理 {@link SqlStatement}。 */
     public SqlStatement toSqlStatement() {
-        return SqlRenderer.render(toAstStatement(), kernel.namingPolicy());
+        return SqlRenderer.render(toAstStatement(), kernel.settings());
     }
 
     /** 执行更新并返回 {@link MutationResult}（在线路径单趟编译）。 */
@@ -156,26 +166,24 @@ public final class EntityUpdate<T> {
         return meta.requireUpdatableColumn(colName);
     }
 
-    private static SqlNode buildExprNode(String colName, String sqlExpr, @Nullable Object[] args) {
+    private SqlNode buildExprNode(String colName, String sqlExpr, @Nullable Object[] args) {
         if (sqlExpr == null || sqlExpr.isBlank()) {
             throw new IllegalArgumentException("sqlExpr must not be null or blank");
         }
         String formatted = SqlFormatUtils.underlineColumn(sqlExpr.trim());
-        formatted = SqlFormatUtils.getJdbcStyleSql(formatted);
         formatted = SqlFormatUtils.stripTableAlias(formatted);
-        int expected = SqlFormatUtils.countPlaceholders(formatted);
-        int actual = args == null ? 0 : args.length;
-        if (expected != actual) {
-            throw new IllegalArgumentException("Placeholder count mismatch in setExpr(\"" + sqlExpr
-                    + "\"): expected " + expected + " parameter(s), got " + actual);
+        var peeked = kernel.peekDialect();
+        DbType dbType = peeked != null ? peeked.dbType() : null;
+        SqlFormatUtils.NormalizedFragment normalized = SqlFormatUtils.normalizeFragment(
+                formatted, args, dbType, "setExpr");
+        List<@Nullable Object> orderedArgs = normalized.arguments();
+        if (orderedArgs.isEmpty()) {
+            return SqlNodes.raw(normalized.sql());
         }
-        if (actual == 0) {
-            return SqlNodes.raw(formatted);
+        List<SqlParameter> params = new ArrayList<>(orderedArgs.size());
+        for (int i = 0; i < orderedArgs.size(); i++) {
+            params.add(SqlParameter.of(i + 1, colName, orderedArgs.get(i), ParameterSource.SET));
         }
-        List<SqlParameter> params = new ArrayList<>(actual);
-        for (int i = 0; i < actual; i++) {
-            params.add(SqlParameter.of(i + 1, colName, args[i], ParameterSource.SET));
-        }
-        return SqlNodes.raw(formatted, params);
+        return SqlNodes.raw(normalized.sql(), params);
     }
 }

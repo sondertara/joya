@@ -2,17 +2,29 @@
 
 ## 引入依赖 :id=dependency
 
-Maven Project（Spring Boot 3）
+Maven Project（Spring Boot 4）
 
 ```xml
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-spring-boot-starter</artifactId>
-    <version>1.2.1</version>
+    <version>1.3.0</version>
 </dependency>
 <!-- 连接池无关：遵循 Spring Boot ORM Starter 惯例传递引入 spring-boot-starter-jdbc（默认自带 HikariCP 开箱即用）与 jakarta.persistence-api，
      可按需排除 HikariCP 或通过 type / pool-properties / data-source-bean 接入 Druid、DBCP2 等任意连接池，额外引入对应数据库驱动即可开箱即用 -->
 ```
+
+Maven Project（Spring Boot 3）
+
+```xml
+<dependency>
+    <groupId>com.sondertara.joya</groupId>
+    <artifactId>joya-spring-boot3-starter</artifactId>
+    <version>1.3.0</version>
+</dependency>
+```
+
+> **注意**：`joya-spring-boot-starter`（Boot 4）与 `joya-spring-boot3-starter`（Boot 3）**互斥，不可同时引入**；`joya-spring-boot-support` 为内部传递底座无需手动声明；原 `1.2.x` Spring Boot 3 用户升级 `1.3.0` 时请将坐标从 `joya-spring-boot-starter` 切换为 `joya-spring-boot3-starter`。在 **Spring Boot 4** 中使用 `@JoyaTest` 切片测试时，请在 `test` scope 额外引入 `org.springframework.boot:spring-boot-starter-jdbc-test`（或 `spring-boot-jdbc-test`）。
 
 Maven Project（纯 Java）
 
@@ -20,13 +32,13 @@ Maven Project（纯 Java）
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-core</artifactId>
-    <version>1.2.1</version>
+    <version>1.3.0</version>
 </dependency>
 ```
 
-## Spring Boot 3 集成 :id=spring_boot
+## Spring Boot 4 / 3 集成 :id=spring_boot
 
-引入 `joya-spring-boot-starter` 后，默认复用 Spring 容器原生的 `spring.datasource` 装配主 `@Primary JoyaClient`（同时附带 `@Qualifier("primary")` 或 `joya.primary.name`）与 `JoyaClientRegistry`，并为扩展数据源自动注册 `@Qualifier("<name>") JoyaClient`；如需直接 `@Autowired XxxMapper`，在启动类或配置类按需标注 `@JoyaMapperScan` 即可（默认零包扫描开销）：
+引入对应版本的 Starter（Boot 4 用 `joya-spring-boot-starter`，Boot 3 用 `joya-spring-boot3-starter`）后，默认复用 Spring 容器原生的 `spring.datasource` 装配主 `@Primary JoyaClient`（同时附带 `@Qualifier("primary")` 或 `joya.primary.name`）与 `JoyaClientRegistry`，并为扩展数据源自动注册 `@Qualifier("<name>") JoyaClient`；如需直接 `@Autowired XxxMapper`，在启动类或配置类按需标注 `@JoyaMapperScan` 即可（默认零包扫描开销）：
 
 ```java
 @Service

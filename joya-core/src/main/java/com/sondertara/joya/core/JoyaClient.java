@@ -1,5 +1,8 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.QuoteStyle;
+import com.sondertara.joya.core.config.TableNameResolver;
 import com.sondertara.joya.core.jdbc.resultset.mapper.DefaultRowMapperFactory;
 import com.sondertara.joya.core.kernel.connection.ConnectionCallback;
 import com.sondertara.joya.core.kernel.statement.DbType;
@@ -7,14 +10,12 @@ import com.sondertara.joya.core.kernel.ExecutionKernel;
 import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
 import com.sondertara.joya.core.kernel.connection.DataSourceConnectionProvider;
 import com.sondertara.joya.core.kernel.dialect.DialectStrategy;
-import com.sondertara.joya.core.kernel.dialect.QuoteStyle;
 import com.sondertara.joya.core.kernel.error.SqlExceptionTranslator;
 import com.sondertara.joya.core.kernel.executor.Executor;
 import com.sondertara.joya.core.kernel.executor.RowMapperFactory;
 import com.sondertara.joya.core.kernel.interceptor.SqlRewriter;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionListener;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
-import com.sondertara.joya.core.naming.TableNameResolver;
 import com.sondertara.joya.core.query.dsl.Query;
 import com.sondertara.joya.core.tx.TxCallback;
 import com.sondertara.joya.core.tx.TxConsumer;
@@ -37,7 +38,7 @@ import java.util.function.UnaryOperator;
  *   <li>{@link #from(Class)}：统一查询入口（单表、联表、部分列、DTO/Record 投影、分组聚合、分页全部由此进入）。</li>
  *   <li>{@link #of(Class)}：进入类型化实体域 {@link EntityOps}（实体级 CRUD、列级变更链与按主键快捷读）。</li>
  *   <li>{@link #sql(String, Object...)} / {@link #sql(SqlStatement)}：进入参数化 SQL 链 {@link SqlOps}。</li>
- *   <li>{@link #mapper(Class)}：获取绑定当前客户端的 {@link JoyaMapper} 代理实例（实例级缓存，无需全局扫描）。</li>
+ *   <li>{@link #mapper(Class)}：获取绑定当前客户端的 {@link com.sondertara.joya.core.mapper.JoyaMapper} 代理实例（实例级缓存，无需全局扫描）。</li>
  * </ul>
  *
  * <p>事务入口为 {@link #tx()}、{@link #tx(TxConsumer)}、{@link #txCall(TxCallback)}，产出显式事务值
@@ -60,7 +61,7 @@ public final class JoyaClient implements DataOps {
         ConnectionProvider effectiveConnections = builder.connectionProvider != null
                 ? builder.connectionProvider
                 : new DataSourceConnectionProvider(
-                        builder.dataSource, builder.settings.executionOptions().queryTimeoutSeconds());
+                        builder.dataSource, builder.settings.queryTimeoutSeconds());
         ConnectionProvider unwrappedConnections = effectiveConnections.unwrap();
         DataSource providerDataSource = unwrappedConnections.originDataSource();
         if (providerDataSource != null && !unwrappedConnections.matchesDataSource(builder.dataSource)) {
@@ -87,8 +88,7 @@ public final class JoyaClient implements DataOps {
                 builder.executionListeners,
                 effectiveConnections,
                 effectiveDialect,
-                builder.settings.executionOptions(),
-                builder.settings.namingPolicy(),
+                builder.settings,
                 builder.rowMapperFactory,
                 builder.exceptionTranslator,
                 builder.executorFactory,
@@ -164,8 +164,9 @@ public final class JoyaClient implements DataOps {
     // ===== 底层逃生舱与配置访问 =====
 
     /**
-     * 执行轻量级 SQL 脚本流（逃生舱：自动提交连接逐条执行，非原子、不经过改写器与观测管线、整脚本读入内存切分；
-     * 详见 {@link DataOps#script(Reader)}）。
+     * 执行轻量级 SQL 脚本流（逃生舱：经 {@code ConnectionProvider} 借还连接——纯 JDBC 客户端为自动提交连接，
+     * Spring/JPA 环境下若存在外层 {@code @Transactional} 会复用该事务连接；非原子、不经过改写器与观测管线、
+     * 整脚本读入内存切分；详见 {@link DataOps#script(Reader)}）。
      */
     @Override
     public void script(Reader reader) {
@@ -203,7 +204,7 @@ public final class JoyaClient implements DataOps {
         if (next.equals(current)) {
             return this;
         }
-        return new JoyaClient(kernel.withSettings(next.executionOptions(), next.namingPolicy()), txEngine);
+        return new JoyaClient(kernel.withSettings(next), txEngine);
     }
 
     @Override
@@ -218,6 +219,15 @@ public final class JoyaClient implements DataOps {
 
     // ===== 构建器 =====
 
+    /**
+     * {@link JoyaClient} 构建器。
+     *
+     * <p>顶层仅提供最高频的运行配置快捷方法（{@link #queryTimeoutSeconds} / {@link #queryTimeout}、
+     * {@link #batchSize}、{@link #maxInClauseSize}、{@link #tableNameResolver}、{@link #quoteStyle}）；
+     * 其余实例级配置项（如 {@link JoyaSettings#maxJoinTable()}、{@code columnUppercase}、{@code tableUppercase}
+     * 或完整 {@link com.sondertara.joya.core.config.NamingPolicy}）统一通过 {@link #settings(JoyaSettings)}
+     * 或 {@link #settings(UnaryOperator)} 配置，避免在顶层构建器重复镜像全部配置字段。
+     */
     public static final class Builder {
         private final DataSource dataSource;
         private final List<SqlRewriter> rewriters = new ArrayList<>();
@@ -282,7 +292,7 @@ public final class JoyaClient implements DataOps {
             return this;
         }
 
-        /** 设置默认查询超时秒数（{@code <= 0} 表示不限制；直接合并至当前 {@link JoyaSettings}）。 */
+        /** 设置默认查询超时秒数（{@code 0} 表示不限制，负数抛 {@link IllegalArgumentException}；直接合并至当前 {@link JoyaSettings}）。 */
         public Builder queryTimeoutSeconds(int queryTimeoutSeconds) {
             this.settings = this.settings.withQueryTimeoutSeconds(queryTimeoutSeconds);
             return this;
@@ -297,6 +307,12 @@ public final class JoyaClient implements DataOps {
         /** 设置批量写入/更新分片大小（直接合并至当前 {@link JoyaSettings}）。 */
         public Builder batchSize(int batchSize) {
             this.settings = this.settings.withBatchSize(batchSize);
+            return this;
+        }
+
+        /** 设置单条 {@code IN}/{@code NOT IN} 及具名集合展开上限与自动分片步长（直接合并至当前 {@link JoyaSettings}）。 */
+        public Builder maxInClauseSize(int maxInClauseSize) {
+            this.settings = this.settings.withMaxInClauseSize(maxInClauseSize);
             return this;
         }
 
@@ -343,13 +359,18 @@ public final class JoyaClient implements DataOps {
             return this;
         }
 
-        /** 设置实例级客户端配置。 */
+        /**
+         * 整体设置实例级客户端配置（覆盖此前通过快捷方法设置的 {@link JoyaSettings} 字段；
+         * 如需保留已有配置并增量调整，请使用 {@link #settings(UnaryOperator)}）。
+         */
         public Builder settings(JoyaSettings settings) {
             this.settings = Objects.requireNonNull(settings, "settings must not be null");
             return this;
         }
 
-        /** 基于当前配置增量定制实例级客户端配置。 */
+        /**
+         * 基于当前配置增量定制实例级客户端配置（如 {@code s -> s.withMaxJoinTable(16).withColumnUppercase(true)}）。
+         */
         public Builder settings(UnaryOperator<JoyaSettings> customizer) {
             Objects.requireNonNull(customizer, "customizer must not be null");
             this.settings = Objects.requireNonNull(customizer.apply(this.settings),

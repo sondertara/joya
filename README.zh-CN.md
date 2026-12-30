@@ -7,7 +7,7 @@
 [![Maven Central](https://img.shields.io/maven-central/v/com.sondertara.joya/joya-core?style=flat-square)](https://central.sonatype.com/namespace/com.sondertara.joya)
 [![CI](https://img.shields.io/github/actions/workflow/status/sondertara/joya/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/sondertara/joya/actions/workflows/ci.yml)
 [![JDK](https://img.shields.io/badge/JDK-17%2B-007396?style=flat-square)](https://openjdk.org/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.x-6DB33F?style=flat-square)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.x%20%7C%204.x-6DB33F?style=flat-square)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/github/license/sondertara/joya?style=flat-square)](https://www.apache.org/licenses/LICENSE-2.0)
 
 [English](README.md) | **简体中文** | [AI / LLM 手册 (`llms.txt`)](llms.txt) | [快速上手](docs/quick_start.md) | [更新日志](CHANGELOG.md)
@@ -16,7 +16,7 @@
 
 ---
 
-**Joya** 是一款面向 **Java 17+** 与 **Spring Boot 3** 的轻量级 ORM 与流式 SQL 框架（主 ORM 与旁路多数据源一体）。它以**统一流式入口（`DataOps`）**、**零代码生成的三段式类型安全查询 DSL**、**零 `ThreadLocal` 泄漏的显式值事务（`Tx`）**、以及**标准 JPA `@Convert` / `@Version` 乐观锁**为核心设计理念，无需 Hibernate 或 Spring Data JPA，既可独立作为主 ORM 开箱即用，也能作为旁路多数据源层与现有 MyBatis / JPA 无缝共享 `@Transactional` 物理连接。
+**Joya** 是一款面向 **Java 17+** 与 **Spring Boot 4 / 3** 的轻量级 ORM 与流式 SQL 框架（主 ORM 与旁路多数据源一体）。它以**统一流式入口（`DataOps`）**、**零代码生成的三段式类型安全查询 DSL**、**零 `ThreadLocal` 泄漏的显式值事务（`Tx`）**、以及**标准 JPA `@Convert` / `@Version` 乐观锁**为核心设计理念，无需 Hibernate 或 Spring Data JPA，既可独立作为主 ORM 开箱即用，也能作为旁路多数据源层与现有 MyBatis / JPA 无缝共享 `@Transactional` 物理连接。
 
 ## 30 秒速览
 
@@ -70,7 +70,7 @@ Long orderId = joya.txCall(tx -> {
 - **统一流式契约（`DataOps`）**：`JoyaClient`（自动提交）与 `Tx`（显式事务）实现同一份 `DataOps` 接口，三大数据入口——`db.from(Entity.class)`（查询 DSL，支持绑定离线 `Query.of(...)`）、`db.of(Entity.class)`（实体写与快捷读）、`db.sql(...)`（参数化原生 SQL）在事务内外无缝复用。
 - **单一查询入口，全形态覆盖**：从 `joya.from(Entity.class)` 出发，一脉相承覆盖完整实体、部分列装回实体、单列直取、跨表构造映射（`Record::new`）、分组聚合、宽 DTO 自动推列与 0-based 分页（支持 `PageResult.map(...)`）。
 - **标准 JPA `@Convert` 与 `@Version` 乐观锁一等支持**：内置标准 JPA `@Convert` / `AttributeConverter<X, Y>`（`jakarta` / `javax` 双栈无反射热路径，自动透传普通 DTO/Record 与 `WhereCriterion`）与 `Instant` 读写兼容；`@Version` 覆盖插入自动初值回写、单条/批量精确行计数校验（`batchExecuteExact`）、两阶段内存版本号回写、实体删除校验与 Upsert 冲突防覆盖。
-- **Spring Boot 3 主 ORM 与旁路共存一体**：Starter 保持连接池无关（遵循 Spring Boot ORM Starter 惯例传递引入 `spring-boot-starter-jdbc` 与 `jakarta.persistence-api`，默认自带 HikariCP 开箱即用，也可按需替换为 Druid / DBCP2 等任意连接池），自动排在 `Flyway`/`Liquibase` 之后；主库默认复用 `spring.datasource`，自建主库或开启 `expose-transaction-manager=true` 的扩展库支持声明式 `@Transactional` 事务桥接；内置 Actuator 健康检查、可选 Hikari Micrometer 指标桥接、Micrometer `ObservationRegistry` 链路追踪桥接与 `@JoyaTest` 数据层切片测试注解。
+- **Spring Boot 4 / 3 主 ORM 与旁路共存一体**：`joya-spring-boot-starter`（Boot 4）与 `joya-spring-boot3-starter`（Boot 3）保持连接池无关（遵循 Spring Boot ORM Starter 惯例传递引入 `spring-boot-starter-jdbc` 与 `jakarta.persistence-api`，默认自带 HikariCP 开箱即用，也可按需替换为 Druid / DBCP2 等任意连接池），自动排在 `Flyway`/`Liquibase` 之后；主库默认复用 `spring.datasource`，自建主库或开启 `expose-transaction-manager=true` 的扩展库支持声明式 `@Transactional` 事务桥接；内置 Actuator 健康检查、可选 Hikari Micrometer 指标桥接、Micrometer `ObservationRegistry` 链路追踪桥接与 `@JoyaTest` 数据层切片测试注解。
 - **免扫描跨库 `JoyaMapper` 与按需 `@JoyaMapperScan`**：内置全套单表读写删与动态分页默认方法，自定义查询用 `default` 方法组合 `query()` / `ops()` / `sql(...)`；既可通过 `joya.mapper(UserMapper.class)` 随取随用，也可标注 `@JoyaMapperScan` 直接 `@Autowired` 注入。
 - **显式值事务（`Tx`）**：`1 JoyaClient = 1 DataSource`、`1 Tx = 1 Connection`，废除 `ThreadLocal` 隐式污染；支持 `savepoint` 局部回滚、`afterCommit` / `afterCompletion` 回调、`requiresNew()` 与死锁退避重试（`retryOnDeadlock`）。
 - **动态条件零样板与默认防误操作**：`WhereCriterion` 默认严格非空（传 `null` 或空集合立即报错，可选条件显式使用 `*IfPresent` / `*IfNotBlank` / `*IfNotEmpty`）；`EntityUpdate` / `EntityDelete` 默认强制非空 `WHERE`（全表操作须显式 `.allowAll()`）；外部动态筛选通过 `PageQueryParams` 强制白名单防注入。
@@ -90,22 +90,38 @@ Long orderId = joya.txCall(tx -> {
 
 ## 引入依赖
 
-环境要求：**JDK 17+**（Spring Boot 集成需 **Spring Boot 3.x**，实体注解同时兼容 `jakarta.persistence.*` 与 `javax.persistence.*`，不依赖 Spring Data JPA）。
+环境要求：**JDK 17+**（`joya-spring-boot-starter` 面向 **Spring Boot 4.x**，`joya-spring-boot3-starter` 面向 **Spring Boot 3.x**；实体注解同时兼容 `jakarta.persistence.*` 与 `javax.persistence.*`，不依赖 Spring Data JPA）。
 
-### Spring Boot 3 项目（Maven / Gradle）
+> **重要提示**：`joya-spring-boot-starter`（Spring Boot 4）与 `joya-spring-boot3-starter`（Spring Boot 3）**互斥，请勿同时引入**；`joya-spring-boot-support` 为 Starter 内部传递依赖底座，业务项目无需直接声明。原 `1.2.x` 的 Spring Boot 3 项目升级至 `1.3.0` 时，请将坐标切换为 `joya-spring-boot3-starter`。
+
+### Spring Boot 4 项目（Maven / Gradle）
 
 ```xml
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-spring-boot-starter</artifactId>
-    <version>1.2.1</version>
+    <version>1.3.0</version>
 </dependency>
 <!-- 连接池无关：遵循 Spring Boot ORM Starter 惯例传递引入 spring-boot-starter-jdbc（默认自带 HikariCP 开箱即用）与 jakarta.persistence-api；
      可按需排除 HikariCP 或通过 type / pool-properties / data-source-bean 接入 Druid、DBCP2 等任意连接池，引入数据库驱动（如 mysql-connector-j / postgresql）即可作为主 ORM 开箱即用 -->
 ```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.1")
+implementation("com.sondertara.joya:joya-spring-boot-starter:1.3.0")
+```
+
+### Spring Boot 3 项目（Maven / Gradle）
+
+```xml
+<dependency>
+    <groupId>com.sondertara.joya</groupId>
+    <artifactId>joya-spring-boot3-starter</artifactId>
+    <version>1.3.0</version>
+</dependency>
+```
+
+```kotlin
+implementation("com.sondertara.joya:joya-spring-boot3-starter:1.3.0")
 ```
 
 ### 纯 Java 项目（无 Spring）
@@ -114,17 +130,17 @@ implementation("com.sondertara.joya:joya-spring-boot-starter:1.2.1")
 <dependency>
     <groupId>com.sondertara.joya</groupId>
     <artifactId>joya-core</artifactId>
-    <version>1.2.1</version>
+    <version>1.3.0</version>
 </dependency>
 ```
 
 ```kotlin
-implementation("com.sondertara.joya:joya-core:1.2.1")
+implementation("com.sondertara.joya:joya-core:1.3.0")
 ```
 
 ---
 
-## Spring Boot 3 集成与多数据源
+## Spring Boot 4 / 3 集成与多数据源
 
 ### 1. 配置文件（`application.yml`）
 
@@ -145,9 +161,11 @@ joya:
   sql-log-print-args: false       # 默认仅打印参数个数；开启后打印参数值并自动对 password/secret/token 等敏感列脱敏
   slow-sql-threshold-ms: 500      # 慢 SQL 阈值（毫秒）：即使关闭全量 sql-log，超阈值语句仍以 WARN 输出
   batch-size: 1000
+  max-in-clause-size: 1000        # 单条 IN / NOT IN 与具名集合展开上限及自动分片步长（默认 1000）
   primary:
     use-spring: true              # 默认 true 复用 spring.datasource；设为 false 时在当前节点下配置独立连接池
     batch-size: 2048
+    max-in-clause-size: 1000
   datasources:
     # 方式 A：自建旁路连接池（连接池无关，不注册为全局 DataSource Bean；存在 Actuator/MeterRegistry 时自动接入健康检查与可选 Hikari 指标）
     - name: order
@@ -156,6 +174,7 @@ joya:
       password: secret
       expose-transaction-manager: true  # 可选：暴露 @Qualifier("order") orderTransactionManager 支持 @Transactional("orderTransactionManager")
       batch-size: 512
+      max-in-clause-size: 500
       query-timeout-seconds: 15
     # 方式 B：复用 Spring 容器中已有的 DataSource / PlatformTransactionManager Bean
     - name: archive
@@ -206,7 +225,7 @@ public class UserOrderService {
 > **开箱即用的 Spring 协同能力**：
 > - **异常体系统一**：未自定义 `SqlExceptionTranslator` 时，默认启用惰性 `SpringSqlExceptionTranslator`，自动将 `SQLException` 翻译为 Spring `DataAccessException` 层次异常；
 > - **扩展点按数据源路由**：容器中的 `SqlRewriter`、`SqlExecutionListener`、`TableNameResolver`、`RowMapperFactory`、`SqlExceptionTranslator`、`Executor.Factory` Bean 会自动发现——无 `@Qualifier` 对所有客户端生效，标注 `@Qualifier("order")` 仅作用于对应客户端；
-> - **数据层测试切片**：提供对标 `@JdbcTest` 的 `@JoyaTest` 注解，仅装配数据源、事务、迁移与 Joya 客户端，自动排除 `@Service`/`@Controller` 并默认 `@Transactional` 回滚。
+> - **数据层测试切片**：提供对标 `@JdbcTest` 的 `@JoyaTest` 注解，仅装配数据源、事务、迁移与 Joya 客户端，自动排除 `@Service`/`@Controller` 并默认 `@Transactional` 回滚。**Spring Boot 4** 因测试切片模块化，使用 `@JoyaTest` 时需在 `test` scope 引入 `org.springframework.boot:spring-boot-starter-jdbc-test`（或 `spring-boot-jdbc-test`）；**Spring Boot 3** 仅需常规 `spring-boot-starter-test`。
 
 ### 3. 与 Spring `@Transactional` 无缝协作
 

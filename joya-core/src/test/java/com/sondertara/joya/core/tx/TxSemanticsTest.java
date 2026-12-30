@@ -398,7 +398,7 @@ class TxSemanticsTest {
                 };
 
         JoyaClient joya = JoyaClient.builder(spy.dataSource())
-                .settings(com.sondertara.joya.core.JoyaSettings.builder().queryTimeoutSeconds(12).build())
+                .settings(com.sondertara.joya.core.config.JoyaSettings.builder().queryTimeoutSeconds(12).build())
                 .connectionProvider(customProvider)
                 .build();
 
@@ -407,7 +407,7 @@ class TxSemanticsTest {
         });
 
         assertEquals(1, customAcquireCount.get(), "TxEngine.JDBC 应走自定义 ConnectionProvider");
-        assertEquals(12, spy.queryTimeoutSeconds(), "自定义 provider 空超时时必须回退 ExecutionOptions");
+        assertEquals(12, spy.queryTimeoutSeconds(), "自定义 provider 空超时时必须回退 JoyaSettings");
     }
 
     @Test
@@ -429,18 +429,18 @@ class TxSemanticsTest {
                 };
 
         JoyaClient joya = JoyaClient.builder(spy.dataSource())
-                .settings(com.sondertara.joya.core.JoyaSettings.builder().queryTimeoutSeconds(12).build())
+                .settings(com.sondertara.joya.core.config.JoyaSettings.builder().queryTimeoutSeconds(12).build())
                 .queryTimeoutSeconds(9)
                 .connectionProvider(customProvider)
                 .build();
 
         joya.sql("UPDATE t SET a = 1").update();
 
-        assertEquals(9, joya.settings().executionOptions().queryTimeoutSeconds(),
+        assertEquals(9, joya.settings().queryTimeoutSeconds(),
                 "Builder.queryTimeoutSeconds 应按调用顺序直接更新 JoyaSettings");
         assertEquals(2, customAcquireCount.get(),
                 "首次方言解析与执行都必须走自定义 ConnectionProvider");
-        assertEquals(9, spy.queryTimeoutSeconds(), "自动提交模式下自定义 provider 空超时同样回退 ExecutionOptions");
+        assertEquals(9, spy.queryTimeoutSeconds(), "自动提交模式下自定义 provider 空超时同样回退 JoyaSettings");
     }
 
     @Test
@@ -622,7 +622,7 @@ class TxSemanticsTest {
                         List.of(),
                         List.of(),
                         new com.sondertara.joya.core.kernel.connection.DataSourceConnectionProvider(spy.dataSource(), 0),
-                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(spy.dataSource()), null, null, null, null, null));
+                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(spy.dataSource()), null, null, null, null));
         TxImpl tx = new TxImpl(rootKernel, rejectAfterCommitRegistration(delegate));
         java.util.concurrent.atomic.AtomicBoolean callbackRan = new java.util.concurrent.atomic.AtomicBoolean();
 

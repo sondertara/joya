@@ -20,7 +20,10 @@ import com.sondertara.joya.core.kernel.statement.SqlNodeTransformer;
 import com.sondertara.joya.core.kernel.statement.SqlNodes;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.support.LoggingOutputStream;
-import com.sondertara.joya.core.naming.NamingPolicy;
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.NamingPolicy;
+import com.sondertara.joya.core.config.QuoteStyle;
+import com.sondertara.joya.core.query.dsl.Queries;
 import com.sondertara.joya.core.query.dsl.Exprs;
 import com.sondertara.joya.core.result.MutationResult;
 import com.sondertara.joya.core.tx.TxSessionSupport;
@@ -557,9 +560,8 @@ class ReviewHardeningRegressionTest {
     void ast20AndDefensiveUtilities_formatInjectedColumnsPreserveIdentityAndCloneArrays() throws Exception {
         // 1. SqlNodeTransformer 未改动子树时保持原引用零分配
         JoyaClient plain = JoyaClient.create(dataSource);
-        SqlNode originalAst = plain.from(RhItem.class)
-                .where(w -> w.eq(RhItem::getUserId, 100L))
-                .toAstStatement()
+        SqlNode originalAst = Queries.toAstStatement(plain.from(RhItem.class)
+                .where(w -> w.eq(RhItem::getUserId, 100L)))
                 .ast();
         SqlNode untouched = new SqlNodeTransformer() {
         }.transform(originalAst);
@@ -592,7 +594,8 @@ class ReviewHardeningRegressionTest {
 
         JoyaClient quotedUpper = JoyaClient.builder(dataSource)
                 .dialect(DbType.postgresql)
-                .settings(JoyaSettings.DEFAULT.withNamingPolicy(new NamingPolicy(10, true, true).withQuotes('"', '"')))
+                .settings(JoyaSettings.DEFAULT.withNamingPolicy(
+                        new NamingPolicy(true, true).withQuoteStyle(QuoteStyle.DOUBLE_QUOTE)))
                 .rewriter(tenantRewriter)
                 .executionListener(new SqlExecutionListener() {
                     @Override

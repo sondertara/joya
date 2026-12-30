@@ -19,42 +19,33 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
- * 查询执行器：直接向 {@link ExecutionKernel} 提交结构化 {@link AstStatement}，完成单趟编译、分页数学与结果映射。
+ * 无状态查询执行器：直接向 {@link ExecutionKernel} 提交结构化 {@link AstStatement}，完成单趟编译、分页数学与结果映射。
  */
-final class QueryExecutor<T> {
+final class QueryExecutor {
 
     private static final List<SqlNode> EXISTS_PROJECTION = List.of(SqlNodes.raw("1"));
 
-    private final @Nullable ExecutionKernel kernel;
-    private final QueryAstBuilder<T> astBuilder;
-
-    QueryExecutor(@Nullable ExecutionKernel kernel, QueryAstBuilder<T> astBuilder) {
-        this.kernel = kernel;
-        this.astBuilder = astBuilder;
+    private QueryExecutor() {
     }
 
-    <V> List<V> executeList(QuerySpec<T> spec, Projection<V> projection) {
-        return executeList(spec, projection, resolveScope(spec, projection));
-    }
-
-    private <V> List<V> executeList(QuerySpec<T> spec, Projection<V> projection, TableScope scope) {
-        AstStatement stmt = astBuilder.buildSelectAst(spec, projection.nodes(), true, scope);
+    static <V> List<V> executeList(@Nullable ExecutionKernel kernel, QuerySpec<?> spec, Projection<V> projection) {
+        ExecutionKernel target = requireKernel(kernel);
+        TableScope scope = resolveScope(spec, projection, target);
+        AstStatement stmt = QueryAstBuilder.buildSelectAst(spec, projection.nodes(), true, scope, target);
         if (spec.limit() != null) {
             long start = spec.offset() == null ? 0L : spec.offset();
-            return requireKernel().queryLimit(stmt, mapper(projection), start, spec.limit());
+            return target.queryLimit(stmt, mapper(target, projection), start, spec.limit());
         }
-        return requireKernel().queryList(stmt, mapper(projection));
+        return target.queryList(stmt, mapper(target, projection));
     }
 
-    <V> Optional<V> executeOne(QuerySpec<T> spec, Projection<V> projection) {
-        return executeOne(spec, projection, resolveScope(spec, projection));
-    }
-
-    private <V> Optional<V> executeOne(QuerySpec<T> spec, Projection<V> projection, TableScope scope) {
-        AstStatement stmt = astBuilder.buildSelectAst(spec, projection.nodes(), true, scope);
+    static <V> Optional<V> executeOne(@Nullable ExecutionKernel kernel, QuerySpec<?> spec, Projection<V> projection) {
+        ExecutionKernel target = requireKernel(kernel);
+        TableScope scope = resolveScope(spec, projection, target);
+        AstStatement stmt = QueryAstBuilder.buildSelectAst(spec, projection.nodes(), true, scope, target);
         if (spec.limit() != null) {
             long start = spec.offset() == null ? 0L : spec.offset();
-            List<V> rows = requireKernel().queryLimit(stmt, mapper(projection), start,
+            List<V> rows = target.queryLimit(stmt, mapper(target, projection), start,
                     Math.min(spec.limit(), 2));
             if (rows.isEmpty()) {
                 return Optional.empty();
@@ -64,41 +55,35 @@ final class QueryExecutor<T> {
             }
             return Optional.ofNullable(rows.get(0));
         }
-        return Optional.ofNullable(requireKernel().queryOne(stmt, mapper(projection)));
+        return Optional.ofNullable(target.queryOne(stmt, mapper(target, projection)));
     }
 
-    <V> Optional<V> executeFirst(QuerySpec<T> spec, Projection<V> projection) {
-        return executeFirst(spec, projection, resolveScope(spec, projection));
-    }
-
-    private <V> Optional<V> executeFirst(QuerySpec<T> spec, Projection<V> projection, TableScope scope) {
-        AstStatement stmt = astBuilder.buildSelectAst(spec, projection.nodes(), true, scope);
+    static <V> Optional<V> executeFirst(@Nullable ExecutionKernel kernel, QuerySpec<?> spec, Projection<V> projection) {
+        ExecutionKernel target = requireKernel(kernel);
+        TableScope scope = resolveScope(spec, projection, target);
+        AstStatement stmt = QueryAstBuilder.buildSelectAst(spec, projection.nodes(), true, scope, target);
         long start = spec.offset() == null ? 0L : spec.offset();
-        List<V> rows = requireKernel().queryLimit(stmt, mapper(projection), start, 1L);
+        List<V> rows = target.queryLimit(stmt, mapper(target, projection), start, 1L);
         return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
     }
 
-    <V> Stream<V> executeStream(QuerySpec<T> spec, Projection<V> projection) {
-        return executeStream(spec, projection, resolveScope(spec, projection));
-    }
-
-    private <V> Stream<V> executeStream(QuerySpec<T> spec, Projection<V> projection, TableScope scope) {
-        AstStatement stmt = astBuilder.buildSelectAst(spec, projection.nodes(), true, scope);
+    static <V> Stream<V> executeStream(@Nullable ExecutionKernel kernel, QuerySpec<?> spec, Projection<V> projection) {
+        ExecutionKernel target = requireKernel(kernel);
+        TableScope scope = resolveScope(spec, projection, target);
+        AstStatement stmt = QueryAstBuilder.buildSelectAst(spec, projection.nodes(), true, scope, target);
         if (spec.limit() != null) {
             long start = spec.offset() == null ? 0L : spec.offset();
-            return requireKernel().queryStream(stmt, mapper(projection), start, spec.limit());
+            return target.queryStream(stmt, mapper(target, projection), start, spec.limit());
         }
-        return requireKernel().queryStream(stmt, mapper(projection));
+        return target.queryStream(stmt, mapper(target, projection));
     }
 
-    <V> PageResult<V> executePage(QuerySpec<T> spec, PageRequest page, Projection<V> projection) {
-        return executePage(spec, page, projection, resolveScope(spec, projection));
-    }
-
-    private <V> PageResult<V> executePage(QuerySpec<T> spec, PageRequest page,
-                                          Projection<V> projection, TableScope scope) {
+    static <V> PageResult<V> executePage(@Nullable ExecutionKernel kernel, QuerySpec<?> spec,
+                                         PageRequest page, Projection<V> projection) {
         Objects.requireNonNull(page, "page must not be null");
-        AstStatement dataStmt = astBuilder.buildSelectAst(spec, projection.nodes(), true, scope);
+        ExecutionKernel target = requireKernel(kernel);
+        TableScope scope = resolveScope(spec, projection, target);
+        AstStatement dataStmt = QueryAstBuilder.buildSelectAst(spec, projection.nodes(), true, scope, target);
         if (!page.needTotal()) {
             long baseOffset = spec.offset() == null ? 0L : spec.offset();
             long pageRelOffset = page.offset();
@@ -109,7 +94,7 @@ final class QueryExecutor<T> {
                     : Math.min(requested, Math.max(0L, spec.limit() - pageRelOffset));
             List<V> fetched = effectiveLimit <= 0L
                     ? List.of()
-                    : requireKernel().queryLimit(dataStmt, mapper(projection), effectiveOffset, effectiveLimit);
+                    : target.queryLimit(dataStmt, mapper(target, projection), effectiveOffset, effectiveLimit);
             boolean hasNext = fetched.size() > page.size();
             List<V> rows = hasNext
                     ? new ArrayList<>(fetched.subList(0, page.size()))
@@ -117,7 +102,7 @@ final class QueryExecutor<T> {
             return PageResult.of(rows, -1L, page.page(), page.size(), hasNext);
         }
         if (spec.limit() != null || spec.offset() != null) {
-            long total = count(spec, projection.nodes(), projection.aggregate(), scope);
+            long total = count(target, spec, projection.nodes(), projection.aggregate(), scope);
             long pageRelOffset = page.offset();
             if (total <= 0L || pageRelOffset >= total) {
                 return PageResult.of(List.of(), total, page.page(), page.size());
@@ -129,21 +114,24 @@ final class QueryExecutor<T> {
                     : Math.min((long) page.size(), Math.max(0L, spec.limit() - pageRelOffset));
             List<V> rows = effectiveLimit <= 0L
                     ? List.of()
-                    : requireKernel().queryLimit(dataStmt, mapper(projection), effectiveOffset, effectiveLimit);
+                    : target.queryLimit(dataStmt, mapper(target, projection), effectiveOffset, effectiveLimit);
             return PageResult.of(rows, total, page.page(), page.size());
         }
-        AstStatement countStmt = astBuilder.buildCountAst(spec, projection.nodes(), projection.aggregate(), scope);
-        PageSlice<V> slice = requireKernel().queryPage(
-                dataStmt, countStmt, mapper(projection), page.offset(), page.size());
+        AstStatement countStmt = QueryAstBuilder.buildCountAst(
+                spec, projection.nodes(), projection.aggregate(), scope, target);
+        PageSlice<V> slice = target.queryPage(
+                dataStmt, countStmt, mapper(target, projection), page.offset(), page.size());
         return PageResult.of(slice.rows(), slice.total(), page.page(), page.size());
     }
 
-    long count(QuerySpec<T> spec, List<SqlNode> projectionNodes, boolean hasAggregate, TableScope scope) {
+    static long count(@Nullable ExecutionKernel kernel, QuerySpec<?> spec,
+                      List<SqlNode> projectionNodes, boolean hasAggregate, TableScope scope) {
+        ExecutionKernel target = requireKernel(kernel);
         if (spec.limit() != null && spec.limit() <= 0L) {
             return 0L;
         }
-        AstStatement countStmt = astBuilder.buildCountAst(spec, projectionNodes, hasAggregate, scope);
-        Long total = requireKernel().query(countStmt, new SingleColumnRowMapper<>(Long.class));
+        AstStatement countStmt = QueryAstBuilder.buildCountAst(spec, projectionNodes, hasAggregate, scope, target);
+        Long total = target.query(countStmt, new SingleColumnRowMapper<>(Long.class));
         long rawTotal = total == null ? 0L : total;
         if (spec.offset() != null && spec.offset() > 0L) {
             rawTotal = Math.max(0L, rawTotal - spec.offset());
@@ -154,35 +142,36 @@ final class QueryExecutor<T> {
         return rawTotal;
     }
 
-    boolean exists(QuerySpec<T> spec) {
+    static boolean exists(@Nullable ExecutionKernel kernel, QuerySpec<?> spec) {
+        ExecutionKernel target = requireKernel(kernel);
         if (spec.limit() != null && spec.limit() <= 0L) {
             return false;
         }
-        TableScope scope = astBuilder.tableScope(spec);
-        AstStatement stmt = astBuilder.buildSelectAst(spec, EXISTS_PROJECTION,
-                spec.offset() != null && spec.offset() > 0L, scope);
+        TableScope scope = QueryAstBuilder.tableScope(spec, target);
+        AstStatement stmt = QueryAstBuilder.buildSelectAst(spec, EXISTS_PROJECTION,
+                spec.offset() != null && spec.offset() > 0L, scope, target);
         long start = spec.offset() == null ? 0L : spec.offset();
-        List<Integer> rows = requireKernel().queryLimit(stmt,
+        List<Integer> rows = target.queryLimit(stmt,
                 new SingleColumnRowMapper<>(Integer.class), start, 1L);
         return !rows.isEmpty();
     }
 
-    private TableScope resolveScope(QuerySpec<T> spec, Projection<?> projection) {
-        return projection.scope() != null ? projection.scope() : astBuilder.tableScope(spec);
+    private static TableScope resolveScope(QuerySpec<?> spec, Projection<?> projection, ExecutionKernel kernel) {
+        return projection.scope() != null ? projection.scope() : QueryAstBuilder.tableScope(spec, kernel);
     }
 
-    private <V> RowMapper<V> mapper(Projection<V> projection) {
+    private static <V> RowMapper<V> mapper(ExecutionKernel kernel, Projection<V> projection) {
         if (projection.mapper() != null) {
             return projection.mapper();
         }
         if (!projection.columnReaders().isEmpty()) {
-            return requireKernel().mapperFor(
+            return kernel.mapperFor(
                     projection.resultType(), projection.resultClass(), projection.columnReaders());
         }
-        return requireKernel().mapperFor(projection.resultType(), projection.resultClass());
+        return kernel.mapperFor(projection.resultType(), projection.resultClass());
     }
 
-    private ExecutionKernel requireKernel() {
+    private static ExecutionKernel requireKernel(@Nullable ExecutionKernel kernel) {
         if (kernel == null) {
             throw new IllegalStateException(
                     "Query was created offline via Query.of(...) and is not bound to a JoyaClient or Tx");

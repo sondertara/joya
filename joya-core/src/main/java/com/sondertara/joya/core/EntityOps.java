@@ -44,10 +44,6 @@ public final class EntityOps<T> {
         this.upsert = new UpsertPlanner<>(kernel, meta, finder);
     }
 
-    public static <T> EntityOps<T> of(ExecutionKernel kernel, Class<T> entityType) {
-        return new EntityOps<>(kernel, entityType);
-    }
-
     public MutationResult insert(T entity) {
         return new InsertPlan<>(meta, List.of(Objects.requireNonNull(entity, "entity must not be null")),
                 false, "entity must not be null", Map.of()).execute(kernel);
@@ -172,12 +168,13 @@ public final class EntityOps<T> {
                 throw new IllegalArgumentException("Entity id element in deleteByIds/deleteAll must not be null");
             }
         }
-        if (ids.size() <= Partitions.MAX_IN_CLAUSE_SIZE) {
+        int maxInSize = kernel.settings().maxInClauseSize();
+        if (ids.size() <= maxInSize) {
             return delete().where(w -> w.inTrusted(pk, ids)).execute();
         }
         long total = 0L;
         List<Object> idList = new ArrayList<>(ids);
-        for (List<Object> chunk : Partitions.of(idList, Partitions.MAX_IN_CLAUSE_SIZE)) {
+        for (List<Object> chunk : Partitions.of(idList, maxInSize)) {
             total += delete().where(w -> w.inTrusted(pk, chunk)).execute().affectedRows();
         }
         return MutationResult.ofAffected(total);

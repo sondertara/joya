@@ -40,12 +40,9 @@ import java.util.function.UnaryOperator;
  * </ul>
  *
  * @author huangxiaohu
- * @date 2021/11/15 16:44
  * @since 1.0.0
  */
 public class WhereCriterion implements OnPredicate {
-
-    private static final int MAX_IN_SIZE = 1000;
 
     private final LogicalOperator operator;
 
@@ -117,19 +114,20 @@ public class WhereCriterion implements OnPredicate {
     }
 
     /**
-     * 添加原生 SQL 条件片段（如 {@code "t0.age > ? AND t0.status = ?"}）。
+     * 添加原生 SQL 条件片段（如 {@code "t0.age > ? AND t0.status = ?"}；支持 {@code ?1}/{@code ?2} 编号占位符按序重排）。
+     *
+     * <p><b>安全提示</b>：本方法为原始 SQL 片段逃生入口，{@code part} 会直接进入最终 SQL 文本（仅做驼峰列名转换与占位符规范化），
+     * 严禁直接拼接未经白名单校验的外部用户输入；动态值必须通过 {@code ?} 占位符及 {@code params} 传入。
      */
     public WhereCriterion addCondition(String part, Object... params) {
         if (Strings.isBlank(part)) {
             return this;
         }
-        Object[] capturedParams = params == null ? new Object[0] : params.clone();
-        String formatted = SqlFormatUtils.getJdbcStyleSql(SqlFormatUtils.underlineColumn(part.trim()));
-        int expected = SqlFormatUtils.countPlaceholders(formatted);
-        if (expected != capturedParams.length) {
-            throw new IllegalArgumentException("Placeholder count mismatch in addCondition(\"" + part
-                    + "\"): expected " + expected + " parameter(s), got " + capturedParams.length);
-        }
+        String underlined = SqlFormatUtils.underlineColumn(part.trim());
+        SqlFormatUtils.NormalizedFragment normalized = SqlFormatUtils.normalizeFragment(
+                underlined, params, null, "addCondition");
+        String formatted = normalized.sql();
+        List<@Nullable Object> boundArgs = normalized.arguments();
         predicates.add((scope, source) -> {
             String rendered = formatted;
             if (!scope.isAliased()) {
@@ -139,7 +137,7 @@ public class WhereCriterion implements OnPredicate {
                 return null;
             }
             SqlParameterList paramList = new SqlParameterList();
-            for (Object param : capturedParams) {
+            for (Object param : boundArgs) {
                 paramList.add(null, param, source);
             }
             return SqlNodes.raw(rendered, paramList.toList());
@@ -233,7 +231,7 @@ public class WhereCriterion implements OnPredicate {
             throw new IllegalArgumentException(
                     "WhereCriterion.in values must not be null or empty (use inIfNotEmpty for optional filtering)");
         }
-        return addInCondition(ColumnMetaProvider.ofTrustedColumn(canonicalColumn), values, false);
+        return addInCondition(ColumnMetaProvider.ofTrustedColumn(canonicalColumn), values, false, false);
     }
 
     private WhereCriterion addColumnComparison(String method, IGetter<?, ?> left, IGetter<?, ?> right, SqlNode.BinaryOp operator) {
@@ -661,7 +659,7 @@ public class WhereCriterion implements OnPredicate {
             throw new IllegalArgumentException(
                     "WhereCriterion.in values must not be null or empty (use inIfNotEmpty for optional filtering)");
         }
-        return addInCondition(ColumnMetaProvider.fromName(columnName), values, false);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, false, false);
     }
 
     public <T> WhereCriterion in(IGetter<T, ?> fn, Collection<?> values) {
@@ -669,7 +667,7 @@ public class WhereCriterion implements OnPredicate {
             throw new IllegalArgumentException(
                     "WhereCriterion.in values must not be null or empty (use inIfNotEmpty for optional filtering)");
         }
-        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, false);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, false, false);
     }
 
     public WhereCriterion notIn(String columnName, Collection<?> values) {
@@ -677,7 +675,7 @@ public class WhereCriterion implements OnPredicate {
             throw new IllegalArgumentException(
                     "WhereCriterion.notIn values must not be null or empty (use notInIfNotEmpty for optional filtering)");
         }
-        return addInCondition(ColumnMetaProvider.fromName(columnName), values, true);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, true, false);
     }
 
     public <T> WhereCriterion notIn(IGetter<T, ?> fn, Collection<?> values) {
@@ -685,7 +683,7 @@ public class WhereCriterion implements OnPredicate {
             throw new IllegalArgumentException(
                     "WhereCriterion.notIn values must not be null or empty (use notInIfNotEmpty for optional filtering)");
         }
-        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, true);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, true, false);
     }
 
     /**
@@ -719,43 +717,43 @@ public class WhereCriterion implements OnPredicate {
     }
 
     /**
-     * 显式分片 {@code IN} 条件：当集合元素数量超过 {@value #MAX_IN_SIZE} 时，自动按 {@value #MAX_IN_SIZE} 拆分为
-     * {@code (col IN (...) OR col IN (...))} 括号子组，避免超出数据库 {@code IN} 列表上限。
+     * 显式分片 {@code IN} 条件：当集合元素数量超过当前客户端 {@code JoyaSettings#maxInClauseSize()} 时，
+     * 在渲染期自动按该上限拆分为 {@code (col IN (...) OR col IN (...))} 括号子组，避免超出数据库 {@code IN} 列表上限。
      */
     public WhereCriterion inChunked(String columnName, Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             throw new IllegalArgumentException(
                     "WhereCriterion.inChunked values must not be null or empty (use inChunkedIfNotEmpty for optional filtering)");
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromName(columnName), values, false);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, false, true);
     }
 
     /**
-     * 显式分片类型安全 {@code IN} 条件：当集合元素数量超过 {@value #MAX_IN_SIZE} 时，自动按 {@value #MAX_IN_SIZE} 拆分为
-     * {@code (col IN (...) OR col IN (...))} 括号子组，避免超出数据库 {@code IN} 列表上限。
+     * 显式分片类型安全 {@code IN} 条件：当集合元素数量超过当前客户端 {@code JoyaSettings#maxInClauseSize()} 时，
+     * 在渲染期自动拆分为 {@code (col IN (...) OR col IN (...))} 括号子组。
      */
     public <T> WhereCriterion inChunked(IGetter<T, ?> fn, Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             throw new IllegalArgumentException(
                     "WhereCriterion.inChunked values must not be null or empty (use inChunkedIfNotEmpty for optional filtering)");
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromGetter(fn), values, false);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, false, true);
     }
 
     /**
-     * 显式分片 {@code NOT IN} 条件：当集合元素数量超过 {@value #MAX_IN_SIZE} 时，按 {@value #MAX_IN_SIZE} 拆分为
-     * {@code (col NOT IN (...) AND col NOT IN (...))} 括号子组（依据 De Morgan 定律保持否语义正确）。
+     * 显式分片 {@code NOT IN} 条件：当集合元素数量超过当前客户端 {@code JoyaSettings#maxInClauseSize()} 时，
+     * 在渲染期拆分为 {@code (col NOT IN (...) AND col NOT IN (...))} 括号子组（依据 De Morgan 定律保持否语义正确）。
      */
     public WhereCriterion notInChunked(String columnName, Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             throw new IllegalArgumentException(
                     "WhereCriterion.notInChunked values must not be null or empty (use notInChunkedIfNotEmpty for optional filtering)");
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromName(columnName), values, true);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, true, true);
     }
 
     /**
-     * 显式分片类型安全 {@code NOT IN} 条件：超过 {@value #MAX_IN_SIZE} 时拆分为
+     * 显式分片类型安全 {@code NOT IN} 条件：超过 {@code JoyaSettings#maxInClauseSize()} 时拆分为
      * {@code (col NOT IN (...) AND col NOT IN (...))} 括号子组。
      */
     public <T> WhereCriterion notInChunked(IGetter<T, ?> fn, Collection<?> values) {
@@ -763,63 +761,63 @@ public class WhereCriterion implements OnPredicate {
             throw new IllegalArgumentException(
                     "WhereCriterion.notInChunked values must not be null or empty (use notInChunkedIfNotEmpty for optional filtering)");
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromGetter(fn), values, true);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, true, true);
     }
 
     public WhereCriterion inChunkedIfNotEmpty(String columnName, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromName(columnName), values, false);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, false, true);
     }
 
     public <T> WhereCriterion inChunkedIfNotEmpty(IGetter<T, ?> fn, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromGetter(fn), values, false);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, false, true);
     }
 
     public WhereCriterion notInChunkedIfNotEmpty(String columnName, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromName(columnName), values, true);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, true, true);
     }
 
     public <T> WhereCriterion notInChunkedIfNotEmpty(IGetter<T, ?> fn, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addChunkedInCondition(ColumnMetaProvider.fromGetter(fn), values, true);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, true, true);
     }
 
     public WhereCriterion inIfNotEmpty(String columnName, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addInCondition(ColumnMetaProvider.fromName(columnName), values, false);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, false, false);
     }
 
     public <T> WhereCriterion inIfNotEmpty(IGetter<T, ?> fn, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, false);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, false, false);
     }
 
     public WhereCriterion notInIfNotEmpty(String columnName, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addInCondition(ColumnMetaProvider.fromName(columnName), values, true);
+        return addInCondition(ColumnMetaProvider.fromName(columnName), values, true, false);
     }
 
     public <T> WhereCriterion notInIfNotEmpty(IGetter<T, ?> fn, @Nullable Collection<?> values) {
         if (CollectionUtils.isEmpty(values)) {
             return this;
         }
-        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, true);
+        return addInCondition(ColumnMetaProvider.fromGetter(fn), values, true, false);
     }
 
     // ==================== IS NULL / IS NOT NULL ====================
@@ -1003,15 +1001,17 @@ public class WhereCriterion implements OnPredicate {
         return this;
     }
 
-    private WhereCriterion addInCondition(ColumnMetaProvider provider, Collection<?> values, boolean notIn) {
-        if (values.size() > MAX_IN_SIZE) {
-            throw new DbException("The size of in params cannot be greater than " + MAX_IN_SIZE);
-        }
+    private WhereCriterion addInCondition(ColumnMetaProvider provider, Collection<?> values,
+                                          boolean notIn, boolean chunked) {
+        String methodName = chunked
+                ? (notIn ? "notInChunked" : "inChunked")
+                : (notIn ? "notIn" : "in");
         List<Object> snapshot = new ArrayList<>(values.size());
         for (Object val : values) {
             if (val == null) {
-                throw new IllegalArgumentException("WhereCriterion." + (notIn ? "notIn" : "in")
-                        + " collection must not contain null elements (use isNull or isNotNull explicitly)");
+                throw new IllegalArgumentException("WhereCriterion." + methodName
+                        + " collection must not contain null elements (use "
+                        + (notIn ? "isNotNull" : "isNull") + " explicitly)");
             }
             snapshot.add(val);
         }
@@ -1021,32 +1021,9 @@ public class WhereCriterion implements OnPredicate {
             for (Object val : snapshot) {
                 nodes.add(SqlNodes.param(target.name(), target.convert(val), source));
             }
-            return new SqlNode.In(provider.resolveNode(scope), nodes, notIn);
+            return new SqlNode.In(provider.resolveNode(scope), nodes, notIn, chunked);
         });
         return this;
-    }
-
-    private WhereCriterion addChunkedInCondition(ColumnMetaProvider provider, Collection<?> values, boolean notIn) {
-        if (values.size() <= MAX_IN_SIZE) {
-            return addInCondition(provider, values, notIn);
-        }
-        String methodName = notIn ? "notInChunked" : "inChunked";
-        List<Object> snapshot = new ArrayList<>(values.size());
-        for (Object val : values) {
-            if (val == null) {
-                throw new IllegalArgumentException(
-                        "WhereCriterion." + methodName + " collection must not contain null elements (use "
-                                + (notIn ? "isNotNull" : "isNull") + " explicitly)");
-            }
-            snapshot.add(val);
-        }
-        // De Morgan 定律：col IN (A∪B) 等价于 (col IN A OR col IN B)；col NOT IN (A∪B) 等价于 (col NOT IN A AND col NOT IN B)
-        WhereCriterion chunkGroup = new WhereCriterion(notIn ? LogicalOperator.AND : LogicalOperator.OR);
-        for (int start = 0; start < snapshot.size(); start += MAX_IN_SIZE) {
-            int end = Math.min(start + MAX_IN_SIZE, snapshot.size());
-            chunkGroup.addInCondition(provider, snapshot.subList(start, end), notIn);
-        }
-        return appendChild(chunkGroup, true);
     }
 
     private static List<Object> toVarargsList(String method, Object first, Object[] rest) {

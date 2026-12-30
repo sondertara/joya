@@ -133,7 +133,7 @@ public final class EntityInsert<T> {
 
     /** 离线编译为不可变物理 {@link SqlStatement}（不触发 {@code prePersist}）。 */
     public SqlStatement toSqlStatement() {
-        return SqlRenderer.render(toAstStatement(), kernel.namingPolicy());
+        return SqlRenderer.render(toAstStatement(), kernel.settings());
     }
 
     /** 执行插入并返回包含生成键与真实受影响行数的 {@link MutationResult}。 */

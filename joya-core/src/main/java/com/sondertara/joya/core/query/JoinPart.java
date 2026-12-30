@@ -1,10 +1,7 @@
 package com.sondertara.joya.core.query;
 
-import lombok.Getter;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -16,7 +13,6 @@ import java.util.Objects;
  *
  * @author huangxiaohu
  */
-@Getter
 public class JoinPart {
 
     private final ColumnMetaProvider leftColumn;
@@ -53,6 +49,26 @@ public class JoinPart {
         this.joinType = joinType;
         this.alias = alias == null ? null : alias.trim();
         this.onCriterion = onCriterion;
+    }
+
+    public ColumnMetaProvider getLeftColumn() {
+        return leftColumn;
+    }
+
+    public ColumnMetaProvider getRightColumn() {
+        return rightColumn;
+    }
+
+    public JoinType getJoinType() {
+        return joinType;
+    }
+
+    public @Nullable String getAlias() {
+        return alias;
+    }
+
+    public @Nullable OnPredicate getOnCriterion() {
+        return onCriterion;
     }
 
     @Override

@@ -4,6 +4,7 @@ import com.sondertara.joya.utils.Strings;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -366,6 +367,81 @@ public final class SqlFormatUtils {
         }
         sb.append(sql, copiedUntil, sql.length());
         return sb.toString();
+    }
+
+    /** 规范化后的原生 SQL 片段（所有 {@code ?N} 编号占位符已按序展开并重排参数，统一为 JDBC {@code ?}）。 */
+    public record NormalizedFragment(String sql, List<@Nullable Object> arguments) {
+    }
+
+    /**
+     * 规范化并校验原始 SQL 片段的占位符与参数：
+     * <ul>
+     *   <li>匿名 {@code ?} 占位符：要求占位符数量与参数个数严格一致；</li>
+     *   <li>1-based 编号 {@code ?1}/{@code ?2} 占位符：按序号重排并支持重复引用，严禁与匿名 {@code ?} 混用，
+     *       越界或存在未被任何占位符引用的多余参数均立即报错。</li>
+     * </ul>
+     */
+    public static NormalizedFragment normalizeFragment(String sql,
+                                                       @Nullable Object[] args,
+                                                       @Nullable DbType dbType,
+                                                       String contextLabel) {
+        int actual = args == null ? 0 : args.length;
+        List<Placeholder> placeholders = scanPlaceholders(sql, dbType);
+        if (placeholders.isEmpty()) {
+            if (actual != 0) {
+                throw new IllegalArgumentException("Placeholder count mismatch in " + contextLabel + "(\"" + sql
+                        + "\"): expected 0 parameter(s), got " + actual);
+            }
+            return new NormalizedFragment(sql, List.of());
+        }
+        boolean hasNumbered = false;
+        boolean hasAnonymous = false;
+        for (Placeholder placeholder : placeholders) {
+            if (placeholder.isNumbered()) {
+                hasNumbered = true;
+            } else {
+                hasAnonymous = true;
+            }
+        }
+        if (!hasNumbered) {
+            if (placeholders.size() != actual) {
+                throw new IllegalArgumentException("Placeholder count mismatch in " + contextLabel + "(\"" + sql
+                        + "\"): expected " + placeholders.size() + " parameter(s), got " + actual);
+            }
+            List<@Nullable Object> ordered = new ArrayList<>(actual);
+            for (int i = 0; i < actual; i++) {
+                ordered.add(args[i]);
+            }
+            return new NormalizedFragment(sql, Collections.unmodifiableList(ordered));
+        }
+        if (hasAnonymous) {
+            throw new IllegalArgumentException(
+                    "Mixing anonymous '?' and numbered '?N' placeholders is not allowed in "
+                            + contextLabel + ": " + sql);
+        }
+        List<@Nullable Object> reordered = new ArrayList<>(placeholders.size());
+        boolean[] used = new boolean[actual];
+        StringBuilder normalizedSql = new StringBuilder(sql.length());
+        int copiedUntil = 0;
+        for (Placeholder placeholder : placeholders) {
+            int targetIdx = placeholder.index();
+            if (targetIdx < 1 || targetIdx > actual) {
+                throw new IllegalArgumentException("Numbered SQL parameter ?" + targetIdx
+                        + " exceeds argument count (" + actual + ") in " + contextLabel + ": " + sql);
+            }
+            used[targetIdx - 1] = true;
+            reordered.add(args[targetIdx - 1]);
+            normalizedSql.append(sql, copiedUntil, placeholder.start()).append('?');
+            copiedUntil = placeholder.end();
+        }
+        for (int i = 0; i < actual; i++) {
+            if (!used[i]) {
+                throw new IllegalArgumentException("Unused SQL argument at 1-based position " + (i + 1)
+                        + " (total " + actual + " argument(s)) in " + contextLabel + ": " + sql);
+            }
+        }
+        normalizedSql.append(sql, copiedUntil, sql.length());
+        return new NormalizedFragment(normalizedSql.toString(), Collections.unmodifiableList(reordered));
     }
 
     /**

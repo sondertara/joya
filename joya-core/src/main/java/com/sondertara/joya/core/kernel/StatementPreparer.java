@@ -1,5 +1,6 @@
 package com.sondertara.joya.core.kernel;
 
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.connection.ConnectionProvider;
 import com.sondertara.joya.core.kernel.dialect.Dialect;
 import com.sondertara.joya.core.kernel.dialect.DialectStrategy;
@@ -21,7 +22,6 @@ import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.statement.StatementMetadata;
 import com.sondertara.joya.core.kernel.statement.TableRef;
 import com.sondertara.joya.core.kernel.support.Ordered;
-import com.sondertara.joya.core.naming.NamingPolicy;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -51,17 +51,17 @@ final class StatementPreparer {
     private final List<SqlRewriter> rewriters;
     private final DialectStrategy dialectStrategy;
     private final ConnectionProvider connections;
-    private final NamingPolicy namingPolicy;
+    private final JoyaSettings settings;
     private volatile @Nullable List<SqlRewriter> orderedRewriters;
 
     StatementPreparer(List<SqlRewriter> rewriters,
                       DialectStrategy dialectStrategy,
                       ConnectionProvider connections,
-                      NamingPolicy namingPolicy) {
+                      JoyaSettings settings) {
         this.rewriters = rewriters == null ? List.of() : List.copyOf(rewriters);
         this.dialectStrategy = Objects.requireNonNull(dialectStrategy, "dialectStrategy must not be null");
         this.connections = Objects.requireNonNull(connections, "connections must not be null");
-        this.namingPolicy = namingPolicy == null ? NamingPolicy.DEFAULT : namingPolicy;
+        this.settings = settings == null ? JoyaSettings.DEFAULT : settings;
     }
 
     List<SqlRewriter> rewriters() {
@@ -152,7 +152,7 @@ final class StatementPreparer {
                 metadata = resolveRewrittenMetadata(metadata, originalNode, finalNode);
             }
         }
-        SqlStatement compiled = SqlRenderer.render(finalNode, metadata, namingPolicy);
+        SqlStatement compiled = SqlRenderer.render(finalNode, metadata, settings);
         return new Prepared(compiled, resolvedDialect);
     }
 
@@ -190,7 +190,7 @@ final class StatementPreparer {
                 ? batchAst
                 : new BatchAstStatement(finalNode, batchAst.columns(), batchAst.rows(), metadata,
                         batchAst.batchSize(), batchAst.returnGeneratedKeys());
-        return SqlRenderer.render(effective, namingPolicy);
+        return SqlRenderer.render(effective, settings);
     }
 
     // ===== 2. 原生 SQL 准备管线 =====
@@ -538,6 +538,7 @@ final class StatementPreparer {
         }
         List<SqlParameter> src = statement.parameters();
         List<SqlParameter> reordered = new ArrayList<>(placeholders.size());
+        boolean[] used = new boolean[src.size()];
         String sql = statement.sql();
         StringBuilder normalizedSql = new StringBuilder(sql.length());
         int copiedUntil = 0;
@@ -548,10 +549,17 @@ final class StatementPreparer {
                 throw new IllegalArgumentException("Numbered SQL parameter ?" + targetIdx
                         + " exceeds argument count (" + src.size() + ") in SQL: " + sql);
             }
+            used[targetIdx - 1] = true;
             SqlParameter param = src.get(targetIdx - 1);
             reordered.add(new SqlParameter(i + 1, param.name(), param.value(), param.source(), param.binder()));
             normalizedSql.append(sql, copiedUntil, placeholder.start()).append('?');
             copiedUntil = placeholder.end();
+        }
+        for (int i = 0; i < used.length; i++) {
+            if (!used[i]) {
+                throw new IllegalArgumentException("Unused SQL argument at 1-based position " + (i + 1)
+                        + " (total " + src.size() + " argument(s)) in SQL: " + sql);
+            }
         }
         normalizedSql.append(sql, copiedUntil, sql.length());
         return SqlStatement.of(normalizedSql.toString(), reordered, statement.metadata());

@@ -15,7 +15,8 @@ import com.sondertara.joya.core.kernel.statement.TableRef;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionContext;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionListener;
 import com.sondertara.joya.core.metadata.EntityMetadataContext;
-import com.sondertara.joya.core.naming.NamingPolicy;
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.core.query.criterion.WhereCriterion;
 import com.sondertara.joya.core.kernel.statement.SqlRenderer;
 import com.sondertara.joya.exceptions.DbException;
@@ -961,7 +962,7 @@ class EntityAndMapperIntegrationTest {
                 List.<Object[]>of(new Object[]{7L, "ok"}),
                 NamingPolicy.DEFAULT,
                 100,
-                false), NamingPolicy.DEFAULT);
+                false), JoyaSettings.DEFAULT);
         assertEquals("INSERT INTO t_batch_guard (id, name) VALUES (?, ?)", explicitKeyInsert.sql());
 
         IllegalArgumentException readonlyInsert = assertThrows(
@@ -988,7 +989,7 @@ class EntityAndMapperIntegrationTest {
                 "id",
                 List.<Object[]>of(new Object[]{"renamed", 7L}),
                 NamingPolicy.DEFAULT,
-                100), NamingPolicy.DEFAULT);
+                100), JoyaSettings.DEFAULT);
         assertEquals("UPDATE t_batch_guard SET name = ? WHERE id = ?", validUpdate.sql());
 
         IllegalArgumentException readonlyUpdate = assertThrows(

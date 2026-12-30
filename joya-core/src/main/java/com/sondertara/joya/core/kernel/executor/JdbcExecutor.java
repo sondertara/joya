@@ -66,8 +66,12 @@ public class JdbcExecutor implements Executor {
                 new Class<?>[]{Connection.class},
                 (proxy, method, args) -> {
                     String name = method.getName();
-                    if ("close".equals(name) || "abort".equals(name)) {
+                    if ("close".equals(name)) {
                         return null;
+                    }
+                    if ("abort".equals(name)) {
+                        throw new UnsupportedOperationException(
+                                "Cannot invoke abort() directly on a Joya-managed Connection");
                     }
                     if (isTransactionControlMethod(name)) {
                         throw new UnsupportedOperationException(

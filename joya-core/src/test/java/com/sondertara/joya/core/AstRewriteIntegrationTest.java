@@ -14,7 +14,8 @@ import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.kernel.statement.TableRef;
 import com.sondertara.joya.core.kernel.statement.UpsertStyle;
 import com.sondertara.joya.core.metadata.LocalTableMetaCache;
-import com.sondertara.joya.core.naming.NamingPolicy;
+import com.sondertara.joya.core.config.NamingPolicy;
+import com.sondertara.joya.core.query.dsl.Queries;
 import com.sondertara.joya.core.query.PageResult;
 import com.sondertara.joya.core.kernel.statement.AstStatement;
 import com.sondertara.joya.core.kernel.statement.BatchAstStatement;
@@ -334,12 +335,11 @@ class AstRewriteIntegrationTest {
     @Test
     void joinOnAndLikePredicates_produceStructuredAstWithoutRawHoles() {
         JoyaClient joya = JoyaClient.builder(dataSource).build();
-        AstStatement stmt = joya.from(AstUser.class)
+        AstStatement stmt = Queries.toAstStatement(joya.from(AstUser.class)
                 .leftJoin(AstUser::getId, PlainUser::getId, on -> on.like(PlainUser::getName, "p%"))
                 .where(w -> w.eq(AstUser::getName, PlainUser::getName)
                         .notLike(AstUser::getTenantId, "x%")
-                        .contains(AstUser::getName, "a%b"))
-                .toAstStatement();
+                        .contains(AstUser::getName, "a%b")));
 
         SqlNode.Select select = (SqlNode.Select) stmt.ast();
         SqlNode.From from = (SqlNode.From) select.from();
@@ -439,7 +439,7 @@ class AstRewriteIntegrationTest {
                         List.of(new InsertTenantRewriter("t_up")),
                         List.of(),
                         new com.sondertara.joya.core.kernel.connection.DataSourceConnectionProvider(dataSource, 0),
-                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null, null));
+                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null));
         assertThrows(SqlRewriteException.class, () -> innerOnlyKernel.batchExecute(batch));
 
         // 2. 显式重写外层 SqlNode.Upsert 的改写器仍受支持并保留批量 AST 管线
@@ -457,7 +457,7 @@ class AstRewriteIntegrationTest {
                         List.of(explicitUpsertRewriter),
                         List.of(),
                         new com.sondertara.joya.core.kernel.connection.DataSourceConnectionProvider(dataSource, 0),
-                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null, null));
+                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null));
 
         explicitKernel.batchExecute(batch);
 
@@ -719,7 +719,7 @@ class AstRewriteIntegrationTest {
                         List.of(unwrapUpsertRewriter),
                         List.of(),
                         new com.sondertara.joya.core.kernel.connection.DataSourceConnectionProvider(dataSource, 0),
-                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null, null));
+                        com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource), null, null, null, null));
         assertThrows(SqlRewriteException.class, () -> unwrapKernel.update(singleUpsert));
         assertThrows(SqlRewriteException.class, () -> unwrapKernel.batchExecute(upsertBatch));
 
@@ -831,10 +831,10 @@ class AstRewriteIntegrationTest {
                         List.of(),
                         new com.sondertara.joya.core.kernel.connection.DataSourceConnectionProvider(dataSource, 0),
                         com.sondertara.joya.core.kernel.dialect.DialectStrategy.cached(dataSource),
-                        null, null,
+                        null,
                         com.sondertara.joya.core.jdbc.resultset.mapper.DefaultRowMapperFactory.INSTANCE,
                         null, null));
-        AstStatement astSelect = JoyaClient.builder(dataSource).build().from(AstUser.class).toAstStatement();
+        AstStatement astSelect = Queries.toAstStatement(JoyaClient.builder(dataSource).build().from(AstUser.class));
         var slice = pageKernel.queryPage(
                 astSelect,
                 pageKernel.mapperFor(com.sondertara.joya.core.kernel.executor.ResultType.BEAN, AstUser.class),

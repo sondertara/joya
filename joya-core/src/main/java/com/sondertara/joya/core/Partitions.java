@@ -8,9 +8,6 @@ import java.util.List;
  */
 final class Partitions {
 
-    /** IN 子句单批最大元素数（Oracle 等数据库的硬限制）。 */
-    static final int MAX_IN_CLAUSE_SIZE = 1000;
-
     private Partitions() {
     }
 

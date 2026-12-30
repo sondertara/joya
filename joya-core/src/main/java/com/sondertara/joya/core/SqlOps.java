@@ -43,7 +43,8 @@ import java.util.stream.Stream;
  * 原生参数化 SQL 链式操作门面 —— 由 {@link DataOps#sql(String, Object...)} 创建。
  *
  * <p>统一承载原生 SQL 的读（{@code list/one/first/value/page/stream/extract}）与写（{@code update/insert/batch}）收尾动作，
- * 所有执行均经过 {@link ExecutionKernel} 及其改写/观测管线。
+ * 所有执行均经过 {@link ExecutionKernel} 及其准备/观测管线（原生 SQL 不解析 AST，不经过 {@code SqlRewriter}）。
+ * 默认方言注入统一由内核准备管线完成，本门面仅承载显式 {@link #dbType(DbType)} 覆写及词法预检所需方言解析。
  */
 public final class SqlOps {
 
@@ -52,17 +53,16 @@ public final class SqlOps {
     private final Object[] args;
     private final @Nullable SqlStatement presetStatement;
     private Map<String, Object> namedBindings;
-    private DbType explicitDbType;
-    private DbType resolvedDbType;
+    private @Nullable DbType explicitDbType;
 
-    public SqlOps(ExecutionKernel kernel, String sql, Object... args) {
+    SqlOps(ExecutionKernel kernel, String sql, Object... args) {
         this.kernel = Objects.requireNonNull(kernel, "kernel must not be null");
         this.sql = Objects.requireNonNull(sql, "sql must not be null");
         this.args = args == null ? new Object[0] : args.clone();
         this.presetStatement = null;
     }
 
-    public SqlOps(ExecutionKernel kernel, SqlStatement statement) {
+    SqlOps(ExecutionKernel kernel, SqlStatement statement) {
         this.kernel = Objects.requireNonNull(kernel, "kernel must not be null");
         this.presetStatement = Objects.requireNonNull(statement, "statement must not be null");
         this.sql = statement.sql();
@@ -142,47 +142,34 @@ public final class SqlOps {
 
     private SqlStatement selectStmt() {
         if (presetStatement != null) {
-            return withCurrentDbType(presetStatement);
+            return applyExplicitDbType(presetStatement);
         }
         if (namedBindings != null) {
-            return NamedSqlCompiler.compile(sql, namedBindings, Operation.SELECT, currentDbType());
+            return NamedSqlCompiler.compile(sql, namedBindings, Operation.SELECT, resolveLexicalDbType(),
+                    kernel.settings().maxInClauseSize());
         }
-        return withCurrentDbType(SqlStatement.select(sql, args));
+        return applyExplicitDbType(SqlStatement.select(sql, args));
     }
 
-    private SqlStatement withCurrentDbType(SqlStatement statement) {
-        if (explicitDbType == null && statement.metadata().dbType() != null) {
+    private SqlStatement applyExplicitDbType(SqlStatement statement) {
+        if (explicitDbType == null || statement.metadata().dbType() == explicitDbType) {
             return statement;
         }
-        DbType dbType = explicitDbType != null ? explicitDbType : peekDbType();
-        if (dbType == null || statement.metadata().dbType() == dbType) {
-            return statement;
-        }
-        return statement.withDbType(dbType);
+        return statement.withDbType(explicitDbType);
     }
 
-    private DbType peekDbType() {
-        var peeked = kernel.peekDialect();
-        return peeked != null ? peeked.dbType() : null;
-    }
-
-    private DbType currentDbType() {
+    /**
+     * 仅在内核准备之前即需方言词法规则的场景（具名参数编译、分页尾句校验、DML 操作类型推断）解析方言；
+     * 始终委托 {@link ExecutionKernel#dialect()}，不在门面层自行缓存以兼容动态路由方言策略。
+     */
+    private DbType resolveLexicalDbType() {
         if (explicitDbType != null) {
             return explicitDbType;
         }
         if (presetStatement != null && presetStatement.metadata().dbType() != null) {
             return presetStatement.metadata().dbType();
         }
-        DbType peeked = peekDbType();
-        if (peeked != null) {
-            return peeked;
-        }
-        if (resolvedDbType == null) {
-            // 方言统一经 DialectStrategy 解析（cached 策略只探测一次）：
-            // 原生 SQL 的占位符词法、操作类型推断与分页校验都需要真实方言，不能依赖字符启发式。
-            resolvedDbType = kernel.dialect().dbType();
-        }
-        return resolvedDbType;
+        return kernel.dialect().dbType();
     }
 
     /**
@@ -190,7 +177,7 @@ public final class SqlOps {
      * {@code ... LIMIT 2 LIMIT ?} 这类非法 SQL。这里在发往数据库前给出明确错误。
      */
     private void rejectTrailingLimit(String operation) {
-        if (SqlFormatUtils.hasTopLevelPagination(sql, currentDbType())) {
+        if (SqlFormatUtils.hasTopLevelPagination(sql, resolveLexicalDbType())) {
             throw new IllegalStateException("Cannot apply " + operation
                     + "(): the SQL already contains a pagination clause (LIMIT/OFFSET/FETCH); remove it or use list()/one(): " + sql);
         }
@@ -310,19 +297,22 @@ public final class SqlOps {
 
     /** 执行 UPDATE / DELETE / DDL 语句，返回受影响行数。 */
     public int update() {
-        SqlStatement stmt = presetStatement != null ? presetStatement : dmlStmt(sql, args);
-        return kernel.update(withCurrentDbType(stmt));
+        SqlStatement stmt = presetStatement != null
+                ? applyExplicitDbType(presetStatement)
+                : dmlStmt(sql, args);
+        return kernel.update(stmt);
     }
 
     /** 执行 INSERT 语句，返回包含生成键与真实影响行数的 {@link MutationResult}。 */
     public MutationResult insert() {
         SqlStatement stmt;
         if (presetStatement != null) {
-            stmt = withCurrentDbType(presetStatement);
+            stmt = applyExplicitDbType(presetStatement);
         } else if (namedBindings != null) {
-            stmt = NamedSqlCompiler.compile(sql, namedBindings, Operation.INSERT, currentDbType());
+            stmt = NamedSqlCompiler.compile(sql, namedBindings, Operation.INSERT, resolveLexicalDbType(),
+                    kernel.settings().maxInClauseSize());
         } else {
-            stmt = withCurrentDbType(SqlStatement.insert(sql, args));
+            stmt = applyExplicitDbType(SqlStatement.insert(sql, args));
         }
         var slice = kernel.insertExecute(stmt);
         return MutationResult.ofInsert(slice.affectedRows(), slice.generatedKey());
@@ -330,7 +320,7 @@ public final class SqlOps {
 
     /** 使用当前 SQL 模板执行批量参数更新。 */
     public int[] batch(List<Object[]> batchArgs) {
-        return batch(batchArgs, kernel.executionOptions().batchSize());
+        return batch(batchArgs, kernel.settings().batchSize());
     }
 
     /** 使用当前 SQL 模板并按指定分片大小执行批量参数更新。 */
@@ -342,39 +332,52 @@ public final class SqlOps {
      * 使用当前 SQL 模板执行批量参数更新，返回折算受影响行数（处理 {@code SUCCESS_NO_INFO = -2}）与生成键的 {@link MutationResult}。
      */
     public MutationResult batchResult(List<Object[]> batchArgs) {
-        return batchResult(batchArgs, kernel.executionOptions().batchSize());
+        return batchResult(batchArgs, kernel.settings().batchSize());
     }
 
     /**
      * 使用当前 SQL 模板并按指定分片大小执行批量参数更新，返回折算受影响行数的 {@link MutationResult}。
      */
     public MutationResult batchResult(List<Object[]> batchArgs, int batchSize) {
-        if (namedBindings != null) {
-            throw new IllegalStateException(
-                    "Named parameter bindings (.bind/.bindMap/.bindBean) are not supported with positional batch()");
-        }
-        DbType dbType = currentDbType();
-        SqlStatement batchTemplate = withCurrentDbType(presetStatement != null
-                ? presetStatement
-                : SqlStatement.of(sql, List.of(),
-                        StatementMetadata.builder(SqlFormatUtils.inferDmlOperation(sql, dbType))
-                                .dbType(dbType)
-                                .build()));
+        ensureBatchBindingsAllowed();
         if (batchArgs == null || batchArgs.isEmpty()) {
-            if (!batchTemplate.parameters().isEmpty()) {
+            if (presetStatement != null && !presetStatement.parameters().isEmpty()) {
                 throw new IllegalArgumentException("batch template must not carry parameters; pass them as rows");
             }
             return MutationResult.EMPTY;
+        }
+        SqlStatement batchTemplate;
+        if (presetStatement != null) {
+            batchTemplate = applyExplicitDbType(presetStatement);
+        } else {
+            DbType dbType = resolveLexicalDbType();
+            batchTemplate = SqlStatement.of(sql, List.of(),
+                    StatementMetadata.builder(SqlFormatUtils.inferDmlOperation(sql, dbType))
+                            .dbType(dbType)
+                            .build());
         }
         var slice = kernel.batchExecute(BatchSqlStatement.fromTemplate(batchTemplate, batchArgs, batchSize));
         return MutationResult.ofBatch(slice.batchCounts(), slice.generatedKeys());
     }
 
+    private void ensureBatchBindingsAllowed() {
+        if (namedBindings != null) {
+            throw new IllegalStateException(
+                    "Named parameter bindings (.bind/.bindMap/.bindBean) are not supported with positional batch()");
+        }
+        if (presetStatement == null && args.length > 0) {
+            throw new IllegalStateException(
+                    "Positional arguments passed to sql(sql, args...) cannot be combined with batch(); "
+                            + "pass all parameters via batch rows");
+        }
+    }
+
     private SqlStatement dmlStmt(String sql, Object[] args) {
-        DbType dbType = currentDbType();
+        DbType dbType = resolveLexicalDbType();
         Operation op = SqlFormatUtils.inferDmlOperation(sql, dbType);
         if (namedBindings != null) {
-            return NamedSqlCompiler.compile(sql, namedBindings, op, dbType);
+            return NamedSqlCompiler.compile(sql, namedBindings, op, dbType,
+                    kernel.settings().maxInClauseSize());
         }
         SqlStatement stmt = switch (op) {
             case INSERT -> SqlStatement.insert(sql, args);
@@ -393,7 +396,7 @@ public final class SqlOps {
      * @param argsExtractor 将单个业务对象转换为参数数组的函数
      */
     public <T> int[] batch(Collection<T> items, Function<T, Object[]> argsExtractor) {
-        return batch(items, kernel.executionOptions().batchSize(), argsExtractor);
+        return batch(items, kernel.settings().batchSize(), argsExtractor);
     }
 
     /**
@@ -407,7 +410,7 @@ public final class SqlOps {
      * 对业务集合直接执行批量 SQL，返回折算受影响行数的 {@link MutationResult}。
      */
     public <T> MutationResult batchResult(Collection<T> items, Function<T, Object[]> argsExtractor) {
-        return batchResult(items, kernel.executionOptions().batchSize(), argsExtractor);
+        return batchResult(items, kernel.settings().batchSize(), argsExtractor);
     }
 
     /**
@@ -416,7 +419,7 @@ public final class SqlOps {
     public <T> MutationResult batchResult(Collection<T> items, int batchSize, Function<T, Object[]> argsExtractor) {
         Objects.requireNonNull(argsExtractor, "argsExtractor must not be null");
         if (items == null || items.isEmpty()) {
-            return MutationResult.EMPTY;
+            return batchResult(List.of(), batchSize);
         }
         List<Object[]> rows = new ArrayList<>(items.size());
         for (T item : items) {

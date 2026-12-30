@@ -1,10 +1,13 @@
 package com.sondertara.joya.core;
 
+import com.sondertara.joya.core.config.JoyaSettings;
 import com.sondertara.joya.core.kernel.ExecutionKernel;
 import com.sondertara.joya.core.kernel.connection.ConnectionCallback;
 import com.sondertara.joya.core.kernel.statement.DbType;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
+import com.sondertara.joya.core.kernel.support.Internal;
 import com.sondertara.joya.core.mapper.JdkMapperProxy;
+import com.sondertara.joya.core.query.dsl.Queries;
 import com.sondertara.joya.core.query.dsl.Query;
 
 import java.io.Reader;
@@ -20,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>事务模式（{@link #singleThread}）：每次入口调用前执行所有者线程守卫（不变量 I9），使用单线程惰性 {@link HashMap}。</li>
  * </ul>
  */
+@Internal
 public final class DataOpsSupport {
 
     private static final Runnable NOOP = () -> {
@@ -39,7 +43,7 @@ public final class DataOpsSupport {
                            Runnable accessGuard) {
         this.owner = Objects.requireNonNull(owner, "owner must not be null");
         this.kernel = Objects.requireNonNull(kernel, "kernel must not be null");
-        this.settings = JoyaSettings.of(kernel.executionOptions(), kernel.namingPolicy());
+        this.settings = kernel.settings();
         this.concurrent = concurrent;
         this.accessGuard = accessGuard == null ? NOOP : accessGuard;
         if (concurrent) {
@@ -62,13 +66,13 @@ public final class DataOpsSupport {
 
     public <T> Query<T> from(Class<T> entityType) {
         accessGuard.run();
-        return new Query<>(kernel, entityType);
+        return Queries.create(kernel, entityType);
     }
 
     public <T> Query<T> from(Query<T> query) {
         accessGuard.run();
         Objects.requireNonNull(query, "query must not be null");
-        return query.bind(kernel);
+        return Queries.bind(query, kernel);
     }
 
     @SuppressWarnings("unchecked")
@@ -79,7 +83,7 @@ public final class DataOpsSupport {
             opsCache = new HashMap<>(4);
         }
         return (EntityOps<T>) opsCache.computeIfAbsent(entityType,
-                type -> EntityOps.of(kernel, (Class<Object>) type));
+                type -> new EntityOps<>(kernel, (Class<Object>) type));
     }
 
     public SqlOps sql(String sql, Object... args) {

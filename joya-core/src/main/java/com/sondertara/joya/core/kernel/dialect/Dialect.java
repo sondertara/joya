@@ -1,5 +1,6 @@
 package com.sondertara.joya.core.kernel.dialect;
 
+import com.sondertara.joya.core.config.QuoteStyle;
 import com.sondertara.joya.core.kernel.statement.UpsertStyle;
 import com.sondertara.joya.core.kernel.statement.DbType;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;

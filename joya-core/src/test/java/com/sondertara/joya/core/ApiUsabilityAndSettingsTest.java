@@ -2,8 +2,9 @@ package com.sondertara.joya.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sondertara.joya.core.kernel.dialect.QuoteStyle;
-import com.sondertara.joya.core.kernel.executor.ExecutionOptions;
+import com.sondertara.joya.core.config.JoyaSettings;
+import com.sondertara.joya.core.config.QuoteStyle;
+import com.sondertara.joya.core.config.TableNameResolver;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionContext;
 import com.sondertara.joya.core.kernel.observe.SqlExecutionListener;
 import com.sondertara.joya.core.kernel.statement.DbType;
@@ -11,8 +12,8 @@ import com.sondertara.joya.core.kernel.statement.NamedSqlCompiler;
 import com.sondertara.joya.core.kernel.statement.Operation;
 import com.sondertara.joya.core.kernel.statement.SqlStatement;
 import com.sondertara.joya.core.mapper.JoyaMapper;
-import com.sondertara.joya.core.naming.TableNameResolver;
 import com.sondertara.joya.core.query.PageResult;
+import com.sondertara.joya.core.query.dsl.Query;
 import com.sondertara.joya.core.query.dynamic.PageQueryParams;
 import com.sondertara.joya.core.query.pagination.PageQueryRequest;
 import com.sondertara.joya.core.query.pagination.PageRequest;
@@ -261,8 +262,7 @@ class ApiUsabilityAndSettingsTest {
         assertEquals(List.of(5), recordedTimeouts);
 
         recordedTimeouts.clear();
-        JoyaClient noTimeout = joya.withSettings(s -> s.withExecutionOptions(
-                ExecutionOptions.DEFAULT.withQueryTimeoutSeconds(0)));
+        JoyaClient noTimeout = joya.withSettings(s -> s.withQueryTimeoutSeconds(0));
         noTimeout.from(AccountItem.class).list();
         assertTrue(recordedTimeouts.isEmpty(), "显式将 timeout 置为 0 应清除原客户端默认超时");
 
@@ -559,12 +559,12 @@ class ApiUsabilityAndSettingsTest {
                 .tableNameResolver((schema, table) -> schema == null ? table : schema + "." + table)
                 .quoteStyle(QuoteStyle.BACKTICK)
                 .build();
-        assertEquals(256, custom.settings().executionOptions().batchSize());
-        assertEquals('`', custom.settings().namingPolicy().openQuote());
-        assertEquals(1, custom.settings().executionOptions().queryTimeoutSeconds(),
+        assertEquals(256, custom.settings().batchSize());
+        assertEquals(QuoteStyle.BACKTICK, custom.settings().namingPolicy().quoteStyle());
+        assertEquals(1, custom.settings().queryTimeoutSeconds(),
                 "亚秒级正超时应向上取整为 1 秒而非截断成 0（不限制）");
-        assertEquals(0, custom.settings().withQueryTimeout(null).executionOptions().queryTimeoutSeconds());
-        assertEquals(0, custom.settings().withQueryTimeout(java.time.Duration.ZERO).executionOptions().queryTimeoutSeconds());
+        assertEquals(0, custom.settings().withQueryTimeout(null).queryTimeoutSeconds());
+        assertEquals(0, custom.settings().withQueryTimeout(java.time.Duration.ZERO).queryTimeoutSeconds());
         assertThrows(IllegalArgumentException.class,
                 () -> custom.settings().withQueryTimeout(java.time.Duration.ofSeconds(-1)));
 
@@ -622,5 +622,192 @@ class ApiUsabilityAndSettingsTest {
         assertTrue(hugeTotalPage.hasNext(), "500 亿总行在 page=MAX_INT-1, size=10 时仍有后续页");
 
         assertTrue(new PageQueryRequest(2, 50).toString().contains("page=2, size=50"));
+    }
+
+    @Test
+    void maxInClauseSize_controlsWhereInChunkingFinderDeleteUpsertNamedSqlAndWithSettings() {
+        joya.of(AccountItem.class).insertAll(List.of(
+                new AccountItem(1L, "Alice", 20, 80),
+                new AccountItem(2L, "Bob", 25, 90),
+                new AccountItem(3L, "Charlie", 30, 95),
+                new AccountItem(4L, "Diana", 35, 100)
+        ));
+
+        List<SqlStatement> smallObserved = new ArrayList<>();
+        JoyaClient smallInClient = JoyaClient.builder(rawDataSource)
+                .maxInClauseSize(2)
+                .executionListener(new SqlExecutionListener() {
+                    @Override
+                    public void beforeExecute(SqlExecutionContext ctx) {
+                        smallObserved.add(ctx.statement());
+                    }
+                })
+                .build();
+        assertEquals(2, smallInClient.settings().maxInClauseSize());
+
+        // 1. WhereCriterion.in 遵循当前客户端 maxInClauseSize（在线与离线 toSqlStatement 均拦截超限）
+        var offlineTemplate = Query.of(AccountItem.class)
+                .where(w -> w.in(AccountItem::getId, List.of(1L, 2L, 3L)));
+        assertThrows(IllegalArgumentException.class,
+                () -> smallInClient.from(offlineTemplate).toSqlStatement());
+        assertThrows(IllegalArgumentException.class,
+                () -> smallInClient.from(offlineTemplate).list());
+
+        // 同一离线模板绑定到放宽后的 withSettings 视图即可正常执行
+        JoyaClient wideInClient = smallInClient.withSettings(s -> s.withMaxInClauseSize(5));
+        assertEquals(3, wideInClient.from(offlineTemplate).list().size());
+
+        // 2. inChunked / notInChunked 按客户端 maxInClauseSize=2 单趟流式分片（遵循德摩根律）
+        SqlStatement chunkedInSql = smallInClient.from(AccountItem.class)
+                .where(w -> w.inChunked(AccountItem::getId, List.of(1L, 2L, 3L)))
+                .toSqlStatement();
+        assertEquals("SELECT t0.id, t0.user_name, t0.age, t0.score FROM t_api_account t0 "
+                + "WHERE (t0.id IN (?, ?) OR t0.id IN (?))", chunkedInSql.sql());
+        assertEquals(List.of(1L, 2L, 3L), chunkedInSql.args());
+        assertEquals(3, smallInClient.from(AccountItem.class)
+                .where(w -> w.inChunked(AccountItem::getId, List.of(1L, 2L, 3L)))
+                .list().size());
+
+        SqlStatement chunkedNotInSql = smallInClient.from(AccountItem.class)
+                .where(w -> w.notInChunked(AccountItem::getId, List.of(1L, 2L, 3L)))
+                .toSqlStatement();
+        assertEquals("SELECT t0.id, t0.user_name, t0.age, t0.score FROM t_api_account t0 "
+                + "WHERE (t0.id NOT IN (?, ?) AND t0.id NOT IN (?))", chunkedNotInSql.sql());
+        List<Long> remaining = smallInClient.from(AccountItem.class)
+                .where(w -> w.notInChunked(AccountItem::getId, List.of(1L, 2L, 3L)))
+                .select(AccountItem::getId)
+                .list();
+        assertEquals(List.of(4L), remaining);
+
+        // 3. findByIds / deleteByIds / saveAll(受改写器保护回退路径) 均按 maxInClauseSize=2 分片执行
+        smallObserved.clear();
+        List<AccountItem> found = smallInClient.of(AccountItem.class).findByIds(List.of(1L, 2L, 3L, 4L));
+        assertEquals(4, found.size());
+        assertEquals(2, smallObserved.size(), "4 个 ID 在 maxInClauseSize=2 时应拆成 2 条 SELECT IN");
+        assertTrue(smallObserved.stream().allMatch(s -> s.parameters().size() <= 2));
+
+        // 4. 具名集合参数展开同样遵循 maxInClauseSize，且可通过 withSettings 临时调整
+        assertThrows(IllegalArgumentException.class,
+                () -> smallInClient.sql("SELECT id FROM t_api_account WHERE id IN (:ids)")
+                        .bind("ids", List.of(1L, 2L, 3L))
+                        .list(Long.class));
+        assertEquals(3, wideInClient.sql("SELECT id FROM t_api_account WHERE id IN (:ids)")
+                .bind("ids", List.of(1L, 2L, 3L))
+                .list(Long.class).size());
+
+        // 5. deleteByIds 按 maxInClauseSize=2 分片删除
+        smallObserved.clear();
+        long deleted = smallInClient.of(AccountItem.class).deleteByIds(List.of(1L, 2L, 3L)).affectedRows();
+        assertEquals(3L, deleted);
+        assertEquals(2, smallObserved.size(), "3 个 ID 在 maxInClauseSize=2 时应拆成 2 条 DELETE IN");
+        assertEquals(1L, smallInClient.of(AccountItem.class).count());
+    }
+
+    @Test
+    void sqlOpsBatchRejectsPositionalArgs_rawFragmentsReorderNumberedPlaceholders_andQueryCopyIsolatesBranches() {
+        joya.of(AccountItem.class).insertAll(List.of(
+                new AccountItem(1L, "Alice", 20, 80),
+                new AccountItem(2L, "Bob", 25, 90)
+        ));
+
+        // 1. SqlOps.batchResult 必须拒绝构造期位置参数 args（含空集合与 Collection 重载）
+        assertThrows(IllegalStateException.class,
+                () -> joya.sql("UPDATE t_api_account SET score = ? WHERE id = ?", 999)
+                        .batch(List.<Object[]>of(new Object[]{10, 1L})));
+        assertThrows(IllegalStateException.class,
+                () -> joya.sql("UPDATE t_api_account SET score = ? WHERE id = ?", 999)
+                        .batchResult(List.of()));
+        assertThrows(IllegalStateException.class,
+                () -> joya.sql("UPDATE t_api_account SET score = ? WHERE id = ?", 999)
+                        .batchResult(List.<AccountItem>of(), a -> new Object[]{a.getScore(), a.getId()}));
+        assertThrows(IllegalStateException.class,
+                () -> joya.sql("UPDATE t_api_account SET score = :s WHERE id = :id")
+                        .bind("s", 10)
+                        .batchResult(List.<AccountItem>of(), a -> new Object[]{a.getScore(), a.getId()}));
+
+        // 2. WhereCriterion.addCondition 支持 ?N 乱序重排与重复引用，拒绝混用 ? 与 ?N
+        List<AccountItem> matched = joya.from(AccountItem.class)
+                .where(w -> w.addCondition(
+                        "t0.score = ?2 AND (t0.userName = ?1 OR t0.userName = ?1)",
+                        "Alice", 80))
+                .list();
+        assertEquals(1, matched.size());
+        assertEquals(1L, matched.get(0).getId());
+        assertThrows(IllegalArgumentException.class,
+                () -> joya.from(AccountItem.class)
+                        .where(w -> w.addCondition("t0.score = ? AND t0.id = ?1", 80, 1L)));
+
+        // 3. EntityUpdate.setExpr 支持 ?N 乱序重排，拒绝混用 ? 与 ?N
+        joya.of(AccountItem.class)
+                .update()
+                .setExpr(AccountItem::getScore, "score + ?2 - ?1", 5, 20)
+                .where(w -> w.eq(AccountItem::getId, 1L))
+                .execute();
+        assertEquals(95, joya.of(AccountItem.class).findById(1L).orElseThrow().getScore());
+        assertThrows(IllegalArgumentException.class,
+                () -> joya.of(AccountItem.class)
+                        .update()
+                        .setExpr(AccountItem::getScore, "score + ? + ?1", 1, 2));
+
+        // 4. Exprs.raw 支持 ?N 乱序重排与重复引用，拒绝混用 ? 与 ?N
+        List<String> labels = joya.from(AccountItem.class)
+                .where(w -> w.eq(AccountItem::getId, 1L))
+                .select(com.sondertara.joya.core.query.dsl.Exprs.raw(
+                        "CASE WHEN t0.score > ?2 THEN ?1 ELSE ?1 END", String.class, "HIT", 90))
+                .list();
+        assertEquals(List.of("HIT"), labels);
+        assertThrows(IllegalArgumentException.class,
+                () -> com.sondertara.joya.core.query.dsl.Exprs.raw("COALESCE(?, ?1)", String.class, "a", "b"));
+
+        // 5. Query.copy() 显式复制分支互不污染
+        Query<AccountItem> base = joya.from(AccountItem.class).where(w -> w.gte(AccountItem::getAge, 20));
+        Query<AccountItem> branchA = base.copy().where(w -> w.eq(AccountItem::getUserName, "Alice"));
+        Query<AccountItem> branchB = base.copy().where(w -> w.eq(AccountItem::getUserName, "Bob"));
+        assertEquals(2, base.list().size());
+        assertEquals(List.of(1L), branchA.select(AccountItem::getId).list());
+        assertEquals(List.of(2L), branchB.select(AccountItem::getId).list());
+
+        // 6. SqlOps 空批量不触发方言连接探测（且仍校验 presetStatement 不得携带参数）
+        java.util.concurrent.atomic.AtomicInteger dialectResolveCount = new java.util.concurrent.atomic.AtomicInteger();
+        JoyaClient lazyDialectClient = JoyaClient.builder(rawDataSource)
+                .dialectStrategy(connections -> {
+                    dialectResolveCount.incrementAndGet();
+                    return com.sondertara.joya.core.kernel.dialect.Dialect.H2;
+                })
+                .build();
+        assertEquals(0L, lazyDialectClient.sql("UPDATE t_api_account SET score = ? WHERE id = ?")
+                .batchResult(List.of()).affectedRows());
+        assertEquals(0, dialectResolveCount.get(), "空批量不应提前触发方言探测");
+        assertThrows(IllegalArgumentException.class,
+                () -> lazyDialectClient.sql(SqlStatement.update("UPDATE t_api_account SET score = ? WHERE id = ?", 1, 2L))
+                        .batchResult(List.of()));
+
+        // 7. 编号占位符 ?N 存在未被引用的多余实参时，原始片段与原生 SQL 均须快速失败
+        assertThrows(IllegalArgumentException.class,
+                () -> joya.from(AccountItem.class)
+                        .where(w -> w.addCondition("t0.score = ?1", 95, "unused")));
+        assertThrows(IllegalArgumentException.class,
+                () -> joya.of(AccountItem.class)
+                        .update()
+                        .setExpr(AccountItem::getScore, "score + ?1", 1, 2));
+        assertThrows(IllegalArgumentException.class,
+                () -> com.sondertara.joya.core.query.dsl.Exprs.raw("COALESCE(?1, 'x')", String.class, "a", "unused"));
+        assertThrows(IllegalArgumentException.class,
+                () -> joya.sql("SELECT * FROM t_api_account WHERE score = ?1", 95, "unused").list(AccountItem.class));
+
+        // 8. JoyaSettings 数值配置与 Spring JoyaProperties 保持一致的 fail-fast 校验
+        assertThrows(IllegalArgumentException.class,
+                () -> JoyaSettings.builder().queryTimeoutSeconds(-1).build());
+        assertThrows(IllegalArgumentException.class,
+                () -> JoyaSettings.builder().batchSize(0).build());
+        assertThrows(IllegalArgumentException.class,
+                () -> JoyaSettings.builder().maxInClauseSize(0).build());
+        assertThrows(IllegalArgumentException.class,
+                () -> JoyaSettings.builder().maxJoinTable(0).build());
+        assertThrows(IllegalArgumentException.class,
+                () -> JoyaSettings.DEFAULT.withMaxInClauseSize(-5));
+        assertThrows(IllegalArgumentException.class,
+                () -> com.sondertara.joya.core.kernel.statement.NamedSqlCompiler.compile(
+                        "SELECT * FROM t_api_account WHERE id IN (:ids)", Map.of("ids", List.of(1L)), null, null, 0));
     }
 }

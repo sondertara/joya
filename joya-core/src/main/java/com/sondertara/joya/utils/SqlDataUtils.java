@@ -1,8 +1,9 @@
 package com.sondertara.joya.utils;
 
 import com.sondertara.joya.exceptions.DbException;
-import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -25,9 +26,9 @@ import java.time.ZoneId;
  *
  * @author huangxiaohu
  */
-@Slf4j
 public final class SqlDataUtils {
 
+    private static final Logger log = LoggerFactory.getLogger(SqlDataUtils.class);
     private static final char NULL_CHAR = '\u0000';
 
     /**

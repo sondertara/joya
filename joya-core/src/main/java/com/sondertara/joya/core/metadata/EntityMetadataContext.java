@@ -1,7 +1,7 @@
 package com.sondertara.joya.core.metadata;
 
 import com.sondertara.joya.core.function.IGetter;
-import com.sondertara.joya.core.naming.NamingPolicy;
+import com.sondertara.joya.core.config.NamingPolicy;
 import com.sondertara.joya.exceptions.DbException;
 import com.sondertara.joya.utils.ClassUtils;
 import com.sondertara.joya.utils.LambdaUtils;

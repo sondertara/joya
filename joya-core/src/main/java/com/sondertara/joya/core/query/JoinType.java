@@ -1,12 +1,10 @@
 package com.sondertara.joya.core.query;
 
 import com.sondertara.joya.core.kernel.statement.SqlNode;
-import lombok.Getter;
 
 /**
  * 关联类型。
  */
-@Getter
 public enum JoinType {
     JOIN("JOIN", SqlNode.JoinKind.JOIN),
     INNER_JOIN("JOIN", SqlNode.JoinKind.JOIN),
@@ -19,6 +17,14 @@ public enum JoinType {
     JoinType(String code, SqlNode.JoinKind joinKind) {
         this.code = code;
         this.joinKind = joinKind;
+    }
+
+    public String getCode() {
+        return code;
+    }
+
+    public SqlNode.JoinKind getJoinKind() {
+        return joinKind;
     }
 
     public SqlNode.JoinKind toJoinKind() {

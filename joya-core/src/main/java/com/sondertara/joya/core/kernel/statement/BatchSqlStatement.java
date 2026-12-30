@@ -1,5 +1,7 @@
 package com.sondertara.joya.core.kernel.statement;
 
+import com.sondertara.joya.core.config.JoyaSettings;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -33,8 +35,8 @@ public record BatchSqlStatement(
         List<BatchSlot> slots
 ) {
 
-    /** 默认分片 Flush 行数（{@code ExecutionOptions.DEFAULT_BATCH_SIZE} 的单一来源）。 */
-    public static final int DEFAULT_BATCH_SIZE = 1000;
+    /** 默认分片 Flush 行数（引自 {@link JoyaSettings#DEFAULT_BATCH_SIZE}）。 */
+    public static final int DEFAULT_BATCH_SIZE = JoyaSettings.DEFAULT_BATCH_SIZE;
 
     public BatchSqlStatement {
         Objects.requireNonNull(sql, "batch sql must not be null");

@@ -138,9 +138,9 @@ class TxConnectionSourceTest {
     @Test
     void customEngine_onlyProducesSession_txFacadeIsAlwaysTxImpl() {
         AtomicInteger opened = new AtomicInteger();
-        TxEngine counting = (template, options) -> {
+        TxEngine counting = (connections, settings, options) -> {
             opened.incrementAndGet();
-            return TxEngine.JDBC.open(template, options);
+            return TxEngine.JDBC.open(connections, settings, options);
         };
         JoyaClient joya = JoyaClient.builder(primary).txEngine(counting).build();
 

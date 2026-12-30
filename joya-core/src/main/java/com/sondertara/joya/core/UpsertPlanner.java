@@ -183,7 +183,7 @@ final class UpsertPlanner<T> {
             primaryKeys.add(normalizedPk);
         }
 
-        int batchPartitionSize = kernel.executionOptions().batchSize();
+        int batchPartitionSize = kernel.settings().batchSize();
 
         if (allKeysAssigned) {
             Dialect dialect = kernel.dialect();
@@ -265,7 +265,8 @@ final class UpsertPlanner<T> {
         List<Object> keyList = keys instanceof List<?> l ? new ArrayList<>(l) : new ArrayList<>(keys);
         Set<Object> existing = new HashSet<>(keyList.size());
 
-        for (List<Object> chunk : Partitions.of(keyList, Partitions.MAX_IN_CLAUSE_SIZE)) {
+        int maxInSize = kernel.settings().maxInClauseSize();
+        for (List<Object> chunk : Partitions.of(keyList, maxInSize)) {
             WhereCriterion where = WhereCriterion.create().inTrusted(pk, chunk);
             AstStatement stmt = EntityStatements.selectColumnsAst(meta, where, Set.of(pk), kernel.namingPolicy());
             List<Object> rows = kernel.queryList(stmt, rs -> {
